@@ -60,9 +60,26 @@ const SCHEMA = {
   },
   required: ['actions'],
 };
+const VOICE_SCHEMA = { ...SCHEMA, properties: { heard: { type: Type.STRING }, ...SCHEMA.properties }, required: ['heard', 'actions'] };
+
+export type VoiceNote = { data: Uint8Array<ArrayBuffer>; mime: string; ext: string };
+
+// Works out the recording type from its first bytes, since the Shortcut's content-type can't be trusted.
+export function voiceNoteType(b: Uint8Array): { mime: string; ext: string } | null {
+  const s = (i: number, n: number) => String.fromCharCode(...b.subarray(i, i + n));
+  if (s(4, 4) === 'ftyp') return { mime: 'audio/mp4', ext: 'm4a' };
+  if (s(0, 4) === 'RIFF' && s(8, 4) === 'WAVE') return { mime: 'audio/wav', ext: 'wav' };
+  if (s(0, 4) === 'FORM' && (s(8, 4) === 'AIFF' || s(8, 4) === 'AIFC')) return { mime: 'audio/aiff', ext: 'aiff' };
+  if (s(0, 4) === 'OggS') return { mime: 'audio/ogg', ext: 'ogg' };
+  if (s(0, 4) === 'fLaC') return { mime: 'audio/flac', ext: 'flac' };
+  if (b[0] === 0xff && (b[1] & 0xf6) === 0xf0) return { mime: 'audio/aac', ext: 'aac' };
+  if (s(0, 3) === 'ID3' || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0)) return { mime: 'audio/mp3', ext: 'mp3' };
+  return null;
+}
 
 function prompt(ctx: { today: string; now: string; categories: string[]; accounts: string[]; myFoods: string[] }) {
   return `You turn one spoken sentence into tracker actions for an Indian user. Money is in rupees.
+The sentence can be in any language or a mix (e.g. Hindi, Malayalam, Tamil, Hinglish), in any script. Always write item, food, car_name, car_series, car_color and gift_from in English (names in English letters), so they match earlier entries.
 Today is ${ctx.today}, time now ${ctx.now} (IST).
 Return one action per thing said. Allowed intents:
 - expense: money spent. item = what was bought (fix speech-to-text mistakes, e.g. "Yefon" -> "Earphone"). amount only if a number was said, else null. Never guess a price.
@@ -109,8 +126,9 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // Netlify ends a request at 10 seconds. Counted from the start of the request, this leaves 3 s for saving.
 const AI_BUDGET_MS = 7000;
-// Time kept back for the backup AI in case Gemini fails.
+// Time kept back for the backup AI in case Gemini fails. A voice note needs two backup calls: hear, then read.
 const BACKUP_MS = 2500;
+const VOICE_BACKUP_MS = 3500;
 
 class BadAnswer extends Error {}
 
@@ -142,25 +160,29 @@ function clean(a: any): Action | null {
 }
 
 // An empty reply (for example a blocked answer) is a failure, so the backup still gets a turn.
-function readActions(raw: string | null | undefined): Action[] {
+function readAnswer(raw: string | null | undefined): { heard: string; actions: Action[] } {
   if (!raw?.trim()) throw new BadAnswer();
   let out;
   try { out = JSON.parse(raw); } catch { throw new BadAnswer(); }
   if (!out || !Array.isArray(out.actions)) throw new BadAnswer();
-  return out.actions.map(clean).filter(Boolean) as Action[];
+  const heard = typeof out.heard === 'string' ? out.heard.trim().slice(0, 500) : '';
+  return { heard, actions: out.actions.map(clean).filter(Boolean) as Action[] };
 }
 
-async function viaGemini(key: string, text: string, system: string, until: number, retry: boolean) {
+async function viaGemini(key: string, input: string | VoiceNote, system: string, until: number, retry: boolean) {
   if (until - Date.now() < 1000) throw new Error('no time left for Gemini');
   const ai = new GoogleGenAI({ apiKey: key });
+  const note = typeof input === 'string' ? null : input;
   const call = () =>
     ai.models.generateContent({
       model: process.env.GEMINI_MODEL || 'gemini-flash-lite-latest',
-      contents: text,
+      contents: note
+        ? [{ role: 'user', parts: [{ inlineData: { mimeType: note.mime, data: Buffer.from(note.data).toString('base64') } }, { text: 'The sentence is in this voice note.' }] }]
+        : (input as string),
       config: {
         systemInstruction: system,
         responseMimeType: 'application/json',
-        responseSchema: SCHEMA,
+        responseSchema: note ? VOICE_SCHEMA : SCHEMA,
         temperature: 0,
         httpOptions: { timeout: Math.max(1000, until - Date.now()), retryOptions: { attempts: 1 } },
       },
@@ -173,7 +195,9 @@ async function viaGemini(key: string, text: string, system: string, until: numbe
     await wait(1500);
     res = await call();
   }
-  return readActions(res.text);
+  const out = readAnswer(res.text);
+  if (note && !out.heard) throw new BadAnswer();
+  return out;
 }
 
 const SHAPE = `
@@ -201,12 +225,35 @@ async function viaGroq(key: string, text: string, system: string, until: number)
   });
   if (!res.ok) throw Object.assign(new Error(`Groq ${res.status}: ${(await res.text()).slice(0, 300)}`), { status: res.status });
   const data: any = await res.json();
-  return readActions(data?.choices?.[0]?.message?.content);
+  return readAnswer(data?.choices?.[0]?.message?.content).actions;
+}
+
+// Backup for voice notes: Groq's Whisper turns the recording into English text.
+async function hearViaGroq(key: string, note: VoiceNote, until: number) {
+  const ms = until - Date.now();
+  if (ms < 1000) throw new Error('no time left for the backup AI');
+  const form = new FormData();
+  form.append('file', new Blob([note.data], { type: note.mime }), `note.${note.ext}`);
+  form.append('model', 'whisper-large-v3');
+  form.append('response_format', 'json');
+  form.append('temperature', '0');
+  const res = await fetch('https://api.groq.com/openai/v1/audio/translations', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${key}` },
+    body: form,
+    signal: AbortSignal.timeout(ms),
+  });
+  if (!res.ok) throw Object.assign(new Error(`Groq audio ${res.status}: ${(await res.text()).slice(0, 300)}`), { status: res.status });
+  const data: any = await res.json();
+  const heard = typeof data?.text === 'string' ? data.text.trim().slice(0, 500) : '';
+  if (!heard) throw new BadAnswer();
+  return heard;
 }
 
 const failText = (e: any) =>
   e instanceof BadAnswer ? 'The AI gave an answer Astryx could not read.'
   : e?.status === 429 ? 'The AI is busy right now.'
+  : e?.status === 400 ? 'The AI could not use this request.'
   : 'The AI did not answer in time.';
 
 // started = when the request began, so database work before this call also counts against the time limit.
@@ -222,7 +269,7 @@ export async function parseSentence(user: User, text: string, ctx: Parameters<ty
   if (gemini) {
     let actions: Action[] | null = null;
     try {
-      actions = await viaGemini(gemini, text, system, groq ? deadline - BACKUP_MS : deadline, !groq);
+      actions = (await viaGemini(gemini, text, system, groq ? deadline - BACKUP_MS : deadline, !groq)).actions;
     } catch (e) {
       first = e;
       if (!groq) throw new HttpError(503, failText(e));
@@ -242,4 +289,48 @@ export async function parseSentence(user: User, text: string, ctx: Parameters<ty
   }
   await countCall(user, true);
   return actions;
+}
+
+// Same as parseSentence, for a recording. The AI works out the language and also returns what it heard, in English.
+export async function parseVoiceNote(user: User, note: VoiceNote, ctx: Parameters<typeof prompt>[0], started = Date.now()): Promise<{ heard: string; actions: Action[] }> {
+  const gemini = process.env.GEMINI_API_KEY;
+  const groq = process.env.GROQ_API_KEY;
+  if (!gemini && !groq) throw new HttpError(500, 'GEMINI_API_KEY is not set');
+  const deadline = started + AI_BUDGET_MS;
+  const { busy } = await checkLimits(user);
+  if (busy) await wait(1500);
+  const system = prompt(ctx);
+  let first: any = null;
+  if (gemini) {
+    let out: { heard: string; actions: Action[] } | null = null;
+    try {
+      out = await viaGemini(gemini, note, system + '\nThe sentence comes as a voice note. heard = what was said, written in English.',
+        groq ? deadline - VOICE_BACKUP_MS : deadline, !groq);
+    } catch (e) {
+      first = e;
+      if (!groq) throw new HttpError(503, failText(e));
+      console.error('Gemini failed on a voice note, trying Groq:', (e as any)?.status ?? '', (e as any)?.message ?? e);
+    }
+    if (out) {
+      await countCall(user, false);
+      return out;
+    }
+  }
+  let heard: string;
+  try {
+    heard = await hearViaGroq(groq!, note, deadline - 1500);
+  } catch (e) {
+    console.error('Groq could not hear the voice note:', (e as any)?.message ?? e);
+    throw new HttpError(503, failText(first ?? e));
+  }
+  let actions: Action[];
+  try {
+    actions = await viaGroq(groq!, heard, system, deadline);
+  } catch (e) {
+    console.error('Groq failed:', (e as any)?.message ?? e);
+    // What was heard is kept, so the entry can be retried from History.
+    throw Object.assign(new HttpError(503, failText(first ?? e)), { heard });
+  }
+  await countCall(user, true);
+  return { heard, actions };
 }

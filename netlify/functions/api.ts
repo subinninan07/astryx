@@ -11,6 +11,10 @@ import {
   hashKey, newVoiceKey, photoSig, checkPhotoSig, gymSig, checkGymSig, USER_COLS, type User,
 } from '../lib/auth';
 import { handleSentence, undoHistory, retryHistory, syncCarExpense, runBills, gymAuto } from '../lib/apply';
+import { voiceNoteType } from '../lib/ai';
+
+// Netlify refuses request bodies over 6 MB; a minute of normal-quality recording is far smaller.
+const MAX_VOICE_NOTE = 4 * 1024 * 1024;
 import { monthSummary } from '../lib/summary';
 import { sendPush, pushReady } from '../lib/push';
 import { addMonths, billStartMonth, csvCell, isDay, isMonth, resetTimeIST, GYM_HOLD } from '../lib/util';
@@ -134,7 +138,7 @@ async function route(req: Request): Promise<Response> {
   const [p0, p1, p2] = path;
   const m = req.method;
   const q = (k: string) => url.searchParams.get(k) ?? '';
-  const body: any = m === 'GET' || m === 'DELETE' ? {} : await req.json().catch(() => ({}));
+  const body: any = m === 'GET' || m === 'DELETE' || p0 === 'voice-note' ? {} : await req.json().catch(() => ({}));
 
   // ---------- public ----------
   if (p0 === 'bootstrap' && m === 'GET') {
@@ -175,6 +179,22 @@ async function route(req: Request): Promise<Response> {
       if (!text) return new Response('I did not hear anything. Try again.');
       const r = await handleSentence(user, text, 'voice', undefined, started);
       return new Response(r.message);
+    } catch (e: any) {
+      if (!(e instanceof HttpError)) console.error(e);
+      return new Response(e instanceof HttpError ? e.message : 'Something went wrong. Try again.', { status: 200 });
+    }
+  }
+  if (p0 === 'voice-note' && m === 'POST') {
+    // Called by the iPhone Shortcut with a recording; the AI works out the language.
+    try {
+      const user = await userFromVoiceKey(req);
+      const data = new Uint8Array(await req.arrayBuffer());
+      if (data.length < 1000) return new Response('I did not hear anything. Try again.');
+      if (data.length > MAX_VOICE_NOTE) return new Response('The recording is too long. Keep it under a minute.');
+      const type = voiceNoteType(data);
+      if (!type) return new Response('Astryx cannot play this recording. In the Shortcut, use Record Audio and send it as File.');
+      const r = await handleSentence(user, '', 'voice', undefined, started, { data, ...type });
+      return new Response(r.heard ? `"${r.heard}"\n${r.message}` : r.message);
     } catch (e: any) {
       if (!(e instanceof HttpError)) console.error(e);
       return new Response(e instanceof HttpError ? e.message : 'Something went wrong. Try again.', { status: 200 });

@@ -1,10 +1,19 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 export type ToastAction = { label: string; run: () => unknown };
 
 export function Sheet({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+  // Tapping outside slides the sheet down first; Save and other buttons close it straight away.
+  const [closing, setClosing] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const close = () => {
+    if (closing) return;
+    setClosing(true);
+    timer.current = setTimeout(onClose, 190);
+  };
   return (
-    <div className="sheet-bg" onClick={onClose}>
+    <div className={'sheet-bg' + (closing ? ' out' : '')} onClick={close}>
       <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog">
         <div className="grab" />
         {children}
@@ -39,6 +48,10 @@ export function Ring({ pct, size = 96, color = 'var(--teal)', children }: { pct:
   );
 }
 
+export function Fab({ onClick }: { onClick: () => void }) {
+  return <button className="fab" aria-label="Add" onClick={onClick}><Icon name="plus" size={26} /></button>;
+}
+
 export function Nav({ label, onPrev, onNext, canNext }: { label: string; onPrev: () => void; onNext: () => void; canNext: boolean }) {
   return (
     <div className="nav card" style={{ padding: 6 }}>
@@ -56,7 +69,8 @@ const P: Record<string, string> = {
   gym: 'M6 12h12M3 9v6M6 7v10M18 7v10M21 9v6',
   car: 'M3 15l2-5h9l3 3h3v2M5 16a2 2 0 1 0 4 0 2 2 0 1 0-4 0M15 16a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
   clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3 2',
-  gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6M19 12h2M3 12h2M12 3v2M12 19v2M17 7l1.4-1.4M5.6 18.4 7 17M17 17l1.4 1.4M5.6 5.6 7 7',
+  gear: 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6',
+  star: 'M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z',
   chart: 'M4 20V11M10 20V5M16 20v-6M2 20h20',
   plus: 'M12 5v14M5 12h14',
   back: 'M15 5l-7 7 7 7',

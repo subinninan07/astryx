@@ -64,6 +64,7 @@ export const rupee = (v: unknown) =>
 export const todayIST = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const clockIST = (iso: string) => new Date(iso).toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
+export const sum = (rows: any[], k: string) => rows.reduce((s, r) => s + Number(r[k] ?? 0), 0);
 export const nowIST = () => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
 
 export function addDays(day: string, n: number) {
@@ -98,4 +99,8 @@ export type Data = {
   month: string; expenses: any[]; categories: any[]; accounts: any[]; foods: any[]; myFoods: any[];
   cars: any[]; gym: { day: string; went: boolean }[]; history: any[]; unassigned: any[];
   recurring: any[]; weights: { day: string; kg: number }[];
+};
+export const guessMeal = () => {
+  const t = nowIST();
+  return t < '11:00' ? 'breakfast' : t < '16:00' ? 'lunch' : t < '19:00' ? 'snack' : 'dinner';
 };

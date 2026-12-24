@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react';
-import { addMonths, api, dayOf, download, monthName, rupee, todayIST } from '../api';
+import { addMonths, api, dayOf, download, monthName, rupee, sum, todayIST } from '../api';
 import { useApp } from '../App';
-import { Bar, Icon, Sheet } from '../ui';
-import Say from './Say';
-import { sum } from './Home';
+import { Bar, Fab, Icon, Sheet } from '../ui';
 
 const COLORS = ['#8F7BFF', '#38D9C0', '#FF9F5A', '#5B8CFF', '#FF7AA8', '#E5C850', '#7FD3FF', '#6B7090'];
 const ord = (n: number) => n + (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th');
@@ -112,7 +110,7 @@ export default function Money() {
         </>
       )}
       {edit && <EditExpense row={edit} onClose={() => { setEdit(null); setVer((v) => v + 1); }} />}
-      <Say />
+      <Fab onClick={() => setEdit({ spent_on: isCurrent ? todayIST() : `${month}-01` })} />
     </div>
   );
 }
@@ -139,21 +137,54 @@ function ExpenseList({ rows, onPick, longDate }: { rows: any[]; onPick: (e: any)
 
 function CategorySelect({ value, onChange }: { value: any; onChange: (v: any) => void }) {
   const { data } = useApp();
+  const [adding, setAdding] = useState(false);
   return (
-    <label>Category<select value={value} onChange={(e) => onChange(Number(e.target.value) || '')}>
-      {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+    <>
+      <label>Category<select value={value} onChange={(e) => (e.target.value === 'new' ? setAdding(true) : onChange(Number(e.target.value) || ''))}>
+        {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        <option value="new">+ New category…</option></select></label>
+      {adding && <EditCategory row={{ color: COLORS[1] }} onClose={() => setAdding(false)} onSaved={(r) => onChange(r.id)} />}
+    </>
   );
 }
 
 function AccountSelect({ value, onChange }: { value: any; onChange: (v: any) => void }) {
   const { data } = useApp();
+  const [adding, setAdding] = useState(false);
   return (
-    <label>Paid from<select value={value} onChange={(e) => onChange(Number(e.target.value) || '')}>
-      <option value="">Unassigned</option>{data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
+    <>
+      <label>Paid from<select value={value} onChange={(e) => (e.target.value === 'new' ? setAdding(true) : onChange(Number(e.target.value) || ''))}>
+        <option value="">Unassigned</option>{data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        <option value="new">+ New account or card…</option></select></label>
+      {adding && <NewAccount onClose={() => setAdding(false)} onSaved={(r) => onChange(r.id)} />}
+    </>
   );
 }
 
-function EditExpense({ row, onClose }: { row: any; onClose: () => void }) {
+function NewAccount({ onClose, onSaved }: { onClose: () => void; onSaved: (row: any) => void }) {
+  const { reload, toast } = useApp();
+  const [kind, setKind] = useState<'bank' | 'card'>('bank');
+  const [name, setName] = useState('');
+  async function save() {
+    try {
+      const r = await api('accounts', 'POST', { kind, name: name.trim() });
+      onSaved(r); onClose(); await reload();
+    } catch (e: any) { toast(e.message); }
+  }
+  return (
+    <Sheet onClose={onClose}>
+      <h2>New account</h2>
+      <div className="chips">
+        <button className={'chip' + (kind === 'bank' ? ' on' : '')} onClick={() => setKind('bank')}>Bank account</button>
+        <button className={'chip' + (kind === 'card' ? ' on' : '')} onClick={() => setKind('card')}>Credit card</button>
+      </div>
+      <label>Name<input autoFocus value={name} placeholder={kind === 'bank' ? 'e.g. HDFC Savings' : 'e.g. ICICI Amazon Pay'} onChange={(e) => setName(e.target.value)} /></label>
+      <button onClick={save} disabled={!name.trim()}>Save</button>
+    </Sheet>
+  );
+}
+
+export function EditExpense({ row, onClose }: { row: any; onClose: () => void }) {
   const { data, reload, toast } = useApp();
   const otherId = data.categories.find((c) => c.name === 'Other')?.id ?? '';
   const onlyAccount = data.accounts.length === 1 ? data.accounts[0].id : '';
@@ -294,7 +325,7 @@ function Categories({ onBack }: { onBack: () => void }) {
   );
 }
 
-function EditCategory({ row, onClose }: { row: any; onClose: () => void }) {
+function EditCategory({ row, onClose, onSaved }: { row: any; onClose: () => void; onSaved?: (row: any) => void }) {
   const { reload, toast } = useApp();
   const [name, setName] = useState(row.name ?? '');
   const [color, setColor] = useState(row.color ?? COLORS[0]);
@@ -302,8 +333,8 @@ function EditCategory({ row, onClose }: { row: any; onClose: () => void }) {
   async function save() {
     try {
       const body = { name: name.trim(), color, budget: budget === '' ? null : Number(budget) };
-      await api(row.id ? `categories/${row.id}` : 'categories', row.id ? 'PATCH' : 'POST', body);
-      onClose(); await reload();
+      const r = await api(row.id ? `categories/${row.id}` : 'categories', row.id ? 'PATCH' : 'POST', body);
+      onSaved?.(r); onClose(); await reload();
     } catch (e: any) { toast(e.message); }
   }
   async function del() { await api(`categories/${row.id}`, 'DELETE'); onClose(); await reload(); }

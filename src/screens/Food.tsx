@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react';
-import { addDays, api, dayOf, dow, niceDay, todayIST } from '../api';
+import { addDays, api, dayOf, dow, guessMeal, niceDay, sum, todayIST } from '../api';
 import { useApp } from '../App';
-import { Bar, Nav, Sheet } from '../ui';
-import Say from './Say';
-import { sum } from './Home';
+import { Bar, Fab, Nav, Sheet } from '../ui';
 
 const NUT = ['calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar'] as const;
 const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
@@ -116,12 +114,12 @@ export default function Food() {
         {!rows.length && (inWindow || older) && <div className="dim s13" style={{ padding: 16, textAlign: 'center' }}>Nothing eaten {day === today ? 'yet today' : 'on this day'}</div>}
       </div>
       {edit && <EditFood row={edit} day={day} onClose={() => setEdit(null)} onSaved={changed} />}
-      <Say />
+      <Fab onClick={() => setEdit({ meal: guessMeal(), qty: 1 })} />
     </div>
   );
 }
 
-function EditFood({ row, day, onClose, onSaved }: { row: any; day: string; onClose: () => void; onSaved: () => Promise<void> }) {
+export function EditFood({ row, day, onClose, onSaved }: { row: any; day: string; onClose: () => void; onSaved: () => Promise<void> }) {
   const { data, toast } = useApp();
   const [f, setF] = useState<any>({ name: row.name ?? '', qty: String(Number(row.qty ?? 1)), meal: row.meal ?? 'snack', ...Object.fromEntries(NUT.map((k) => [k, row[k] == null ? '' : String(Number(row[k]))])) });
   // Values for a quantity of 1, so changing the quantity changes the nutrients too.

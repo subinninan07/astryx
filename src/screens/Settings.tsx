@@ -83,17 +83,18 @@ export default function Settings({ onLogout }: { onLogout: () => void }) {
             ) : (
               <ol className="s13" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.6 }}>
                 <li>Open the <b>Shortcuts</b> app → <b>+</b> → name it <b>Astryx</b>.</li>
-                <li>Add <b>Dictate Text</b> (language: English (India)).</li>
-                <li>Add <b>Get Contents of URL</b>: URL <code>{location.origin}/api/voice</code>, Method <b>POST</b>, Header <code>x-voice-key</code> = your key, Request Body <b>JSON</b> with <code>text</code> = Dictated Text.</li>
+                <li>Add <b>Record Audio</b>: Start Recording <b>Immediately</b>, Finish Recording <b>On Tap</b>.</li>
+                <li>Add <b>Get Contents of URL</b>: URL <code>{location.origin}/api/voice-note</code>, Method <b>POST</b>, Header <code>x-voice-key</code> = your key, Request Body <b>File</b> = Recorded Audio.</li>
                 <li>Add <b>Show Notification</b> with Contents of URL.</li>
                 <li>iPhone Settings → Accessibility → Touch → <b>Back Tap</b> → Double Tap → <b>Astryx</b>.</li>
+                <li>Speak in any language, even mixed, then tap stop. English only and a bit faster: use <b>Dictate Text</b> instead, URL <code>{location.origin}/api/voice</code>, Request Body <b>JSON</b> with <code>text</code> = Dictated Text.</li>
               </ol>
             )}
           </>
         ) : (
           <button className="ghost" onClick={newKey}>Get Shortcut key</button>
         )}
-        <div className="small dim">Said something wrong? Open History and tap Undo. What you say is sent to Google Gemini to understand it, or to Groq when Gemini is busy. On their free plans they may use it to improve their products.</div>
+        <div className="small dim">Said something wrong? Open History and tap Undo. What you say (the recording, or the text with Dictate Text) is sent to Google Gemini to understand it, or to Groq when Gemini is busy. On their free plans they may use it to improve their products.</div>
       </div>
 
       {me.user.sections.includes('gym') && <GymCheckIn />}

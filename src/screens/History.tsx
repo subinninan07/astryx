@@ -63,7 +63,7 @@ export default function History() {
           </div>
         );
       })}
-      {!data.history.length && <div className="card dim s13">Nothing yet. Double tap the back of your phone and say something, or tap + and type it.</div>}
+      {!data.history.length && <div className="card dim s13">Nothing yet. Voice entries show here: double tap the back of your phone and say something.</div>}
       <div className="small dim" style={{ textAlign: 'center' }}>AI calls reset at {me.resetsAt} IST. Shows your last 60 entries.</div>
     </div>
   );

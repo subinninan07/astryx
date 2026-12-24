@@ -1,6 +1,6 @@
 import { sql, istToday, istTime } from './db';
 import { HttpError, type User } from './auth';
-import { parseSentence } from './ai';
+import { parseSentence, parseVoiceNote, type VoiceNote } from './ai';
 import { addDays, billDates, carScore, isDay, matchName, GYM_MIN_STAY, GYM_MAX_STAY } from './util';
 
 const rupee = (v: number) => '₹' + Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
@@ -42,20 +42,29 @@ async function saveHistory(user: User, text: string, source: string, status: str
   return h.id as number;
 }
 
-export async function handleSentence(user: User, text: string, source: 'voice' | 'typed', historyId?: number, started = Date.now()) {
+// With a voice note, text starts empty and becomes what the AI heard.
+export async function handleSentence(user: User, text: string, source: 'voice' | 'typed', historyId?: number, started = Date.now(), note?: VoiceNote) {
   const ctx = await context(user);
   const today = istToday();
+  const aiCtx = {
+    today,
+    now: istTime(),
+    categories: ctx.cats.map((c) => c.name),
+    accounts: ctx.accs.map((a) => a.name),
+    myFoods: ctx.mine.map((m) => m.name),
+  };
   let actions;
   try {
-    actions = await parseSentence(user, text, {
-      today,
-      now: istTime(),
-      categories: ctx.cats.map((c) => c.name),
-      accounts: ctx.accs.map((a) => a.name),
-      myFoods: ctx.mine.map((m) => m.name),
-    }, started);
+    if (note) ({ heard: text, actions } = await parseVoiceNote(user, note, aiCtx, started));
+    else actions = await parseSentence(user, text, aiCtx, started);
   } catch (e: any) {
     if (!(e instanceof HttpError)) console.error(e);
+    if (note && e?.heard) text = e.heard;
+    // Nothing was heard, so there is nothing to keep for a retry.
+    if (note && !text) {
+      const limit = e instanceof HttpError && e.status === 429 && /limit|used all/.test(e.message);
+      return { status: 'failed', message: `${e instanceof HttpError ? e.message : 'Something went wrong.'}${limit ? '' : ' Try again.'}`, canUndo: false };
+    }
     const waiting = e instanceof HttpError && e.status === 429;
     const message = `${e instanceof HttpError ? e.message : 'Something went wrong.'} Saved in History, tap Retry ${waiting ? 'after the reset' : 'to try again'}.`;
     const id = await saveHistory(user, text, source, waiting ? 'waiting' : 'failed', message, [], historyId);
@@ -184,7 +193,7 @@ export async function handleSentence(user: User, text: string, source: 'voice' |
   const status = unsupported && !saved && !review ? 'unsupported' : review ? 'needs_review' : unsupported ? 'partly' : 'saved';
   const message = lines.join(' · ');
   const id = await saveHistory(user, text, source, status, message, made, historyId);
-  return { status, message, historyId: id, canUndo: made.length > 0 };
+  return { status, message, historyId: id, canUndo: made.length > 0, heard: note ? text : undefined };
 }
 
 export async function undoHistory(user: User, id: number) {

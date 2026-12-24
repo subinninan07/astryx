@@ -1,9 +1,7 @@
 import { useState } from 'react';
-import { api, plural, rupee } from '../api';
+import { api, plural, rupee, sum } from '../api';
 import { useApp } from '../App';
-import { Icon, Sheet } from '../ui';
-import Say from './Say';
-import { sum } from './Home';
+import { Fab, Icon, Sheet } from '../ui';
 
 const KINDS = [['mainline', 'Mainline'], ['premium', 'Premium'], ['treasure_hunt', 'Treasure Hunt'], ['other', 'Other']];
 const words = (s: string) => s.toLowerCase().replace(/hot ?wheels?/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().split(' ').filter((w) => w.length > 1);
@@ -82,12 +80,12 @@ export default function Cars() {
         {!list.length && <div className="dim s13" style={{ padding: 16, textAlign: 'center' }}>{tab === 'have' ? 'No cars yet. Say "I bought Hot Wheels Red Bull for 799".' : 'Nothing yet. Say "Add the Nissan Skyline to my wishlist".'}</div>}
       </div>
       {edit && <EditCar row={edit} onClose={() => setEdit(null)} />}
-      <Say />
+      <Fab onClick={() => setEdit(tab === 'have' ? { kind: 'mainline', got_how: 'bought' } : { kind: 'mainline', got_how: 'bought', wanted: true })} />
     </div>
   );
 }
 
-function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
+export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
   const { reload, toast } = useApp();
   const [f, setF] = useState<any>({ name: row.name ?? '', series: row.series ?? '', year: row.year ?? '', color: row.color ?? '', kind: row.kind, got_how: row.got_how, gift_from: row.gift_from ?? '', price: row.price ?? '', wanted: !!row.wanted });
   const [photo, setPhoto] = useState<string | null>(row.photo_url ?? null);

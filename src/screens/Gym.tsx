@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { addDays, addMonths, api, clockIST, dow, monthName, niceDay, nowIST, todayIST } from '../api';
 import { useApp } from '../App';
 import { Nav, Sheet } from '../ui';
-import Say from './Say';
+import AddButton, { WeightSheet } from './Add';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -100,7 +100,7 @@ export default function Gym() {
       </div>
       <WeightCard />
       <div className="card s13">Tip: say <i>"I went to the gym"</i> after your workout, or <i>"my weight is 72 kg"</i>.</div>
-      <Say />
+      <AddButton only={['gym', 'weight']} />
     </div>
   );
 }
@@ -140,34 +140,5 @@ function WeightCard() {
       </button>
       {open && <WeightSheet onClose={() => setOpen(false)} />}
     </>
-  );
-}
-
-function WeightSheet({ onClose }: { onClose: () => void }) {
-  const { data, reload, toast } = useApp();
-  const today = todayIST();
-  const [day, setDay] = useState(today);
-  const [kg, setKg] = useState(String(data.weights[data.weights.length - 1]?.kg ?? ''));
-  async function save() {
-    try { await api(`weight/${day}`, 'PUT', { kg: Number(kg) }); await reload(); onClose(); } catch (e: any) { toast(e.message); }
-  }
-  async function del(d: string) { await api(`weight/${d}`, 'DELETE'); await reload(); }
-  return (
-    <Sheet onClose={onClose}>
-      <h2>Weight</h2>
-      <div className="grid2">
-        <label>Weight (kg)<input inputMode="decimal" value={kg} onChange={(e) => setKg(e.target.value.replace(/[^\d.]/g, ''))} /></label>
-        <label>Date<input type="date" value={day} max={today} onChange={(e) => e.target.value && setDay(e.target.value)} /></label>
-      </div>
-      <button onClick={save} disabled={!(Number(kg) >= 20 && Number(kg) <= 300)}>Save</button>
-      {data.weights.length > 0 && (
-        <div className="card list" style={{ padding: '2px 14px', background: 'var(--card2)' }}>
-          {[...data.weights].reverse().slice(0, 8).map((w) => (
-            <div key={w.day} className="it"><span className="grow s13">{niceDay(w.day)}</span><b className="s13">{w.kg} kg</b>
-              <button className="link" aria-label={`Delete ${w.day}`} style={{ color: 'var(--bad)' }} onClick={() => del(w.day)}>✕</button></div>
-          ))}
-        </div>
-      )}
-    </Sheet>
   );
 }

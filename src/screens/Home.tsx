@@ -1,11 +1,10 @@
-import { addMonths, dayOf, monthName, plural, rupee, todayIST } from '../api';
+import { addMonths, dayOf, monthName, plural, rupee, sum, todayIST } from '../api';
 import { useApp } from '../App';
 import { Bar, Icon, Ring } from '../ui';
-import Say from './Say';
+import AddButton from './Add';
 import { GymAsk } from './Gym';
 import { EntryButtons } from './History';
 
-export const sum = (rows: any[], k: string) => rows.reduce((s, r) => s + Number(r[k] ?? 0), 0);
 
 export default function Home() {
   const { me, data, go } = useApp();
@@ -47,7 +46,7 @@ export default function Home() {
       {!data.history.length && (
         <div className="card s13" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <b>Try it</b>
-          <span className="dim">Tap + and type, or set up the voice Shortcut in Settings. For example:</span>
+          <span className="dim">Tap + to add by hand. To add by voice, set up the Shortcut in Settings, double tap the back of your phone and say, for example:</span>
           <span>"Spent ₹200 on lunch using HDFC"</span>
           <span>"Had 2 eggs and a protein shake"</span>
           <span>"I went to the gym"</span>
@@ -119,7 +118,7 @@ export default function Home() {
           {missing.length} expense{missing.length > 1 ? 's' : ''} need an amount: {missing.slice(0, 3).map((m) => m.item).join(', ')}
         </button>
       )}
-      <Say />
+      <AddButton />
     </div>
   );
 }

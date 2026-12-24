@@ -54,13 +54,20 @@ Netlify's Free plan has 300 credits a month and each production deploy uses 15. 
 Build the Shortcut once so friends can add it with one tap:
 
 1. Shortcuts app → **+** → name it **Astryx**.
-2. **Dictate Text** (English (India)).
-3. **Get Contents of URL**: URL `https://<your-site>/api/voice`, Method **POST**, Header `x-voice-key` = any text for now, Request Body **JSON** with `text` = Dictated Text.
+2. **Record Audio**: Start Recording **Immediately**, Finish Recording **On Tap**.
+3. **Get Contents of URL**: URL `https://<your-site>/api/voice-note`, Method **POST**, Header `x-voice-key` = any text for now, Request Body **File** = Recorded Audio.
 4. **Show Notification** with Contents of URL.
 5. Open the Shortcut's settings (ⓘ) → **Setup** → add an **Import Question** for the `x-voice-key` header value, asking "Paste your Astryx key".
 6. Share → **Copy iCloud Link**, and paste it in **Admin → Shortcut link for everyone**.
 
 Friends then tap **Get Shortcut key → Copy key → Open the Astryx Shortcut** and paste the key when asked.
+
+### Two ways to send voice
+
+- **Voice note** (`/api/voice-note`, above): the recording goes to Gemini, which works out the language, even a mix such as Malayalam and English. The reply starts with what it heard, in English. If Gemini fails, Groq's Whisper turns the recording into English text and Groq reads that. The recording is not stored, only the heard text in History.
+- **Dictate Text** (`/api/voice`): the iPhone turns speech into text in the one language set in the action (no Malayalam there), and the text is sent as JSON `text`. A little faster and stops by itself after a pause. To switch, change the URL and the Request Body.
+
+Either way, names are saved in English whatever language is spoken, so search and the duplicate check keep working.
 
 ## Limits
 
@@ -70,7 +77,7 @@ Five wrong PINs lock an account for 15 minutes. The admin can unlock it.
 
 ## Privacy
 
-What people say or type is sent to Google Gemini to be understood, or to Groq when Gemini fails (only if `GROQ_API_KEY` is set). On free tiers they may use it to improve their products. Tell your friends. Each user can download all their data from Settings (backup file and CSV).
+What people say or type (with a voice note, the recording itself) is sent to Google Gemini to be understood, or to Groq when Gemini fails (only if `GROQ_API_KEY` is set). On free tiers they may use it to improve their products. Tell your friends. Each user can download all their data from Settings (backup file and CSV).
 
 ## If the admin forgets the PIN
 
