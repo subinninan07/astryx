@@ -72,6 +72,8 @@ export function matchName<T extends { name: string }>(list: T[], said?: string |
   return near.length === 1 ? near[0] : undefined;
 }
 
+export const withBone = (s: string) => /\bwith\s*(the\s*)?bones?\b|\bbone[\s-]*in\b/i.test(s);
+
 export const carWords = (s: string) =>
   s.toLowerCase().replace(/hot ?wheels?/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().split(' ').filter((w) => w.length > 1);
 

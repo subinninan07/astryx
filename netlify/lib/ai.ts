@@ -87,6 +87,8 @@ Return one action per thing said. Allowed intents:
   account = how it was paid, only if the sentence names it, using the closest of: ${ctx.accounts.join(', ') || '(none)'}; else null.
 - food: something eaten or drunk. Fill qty, meal (from words or the time of day), and nutrition totals for that qty using standard values incl. Indian foods.
   If the food matches one of the user's saved foods (${ctx.myFoods.join(', ') || 'none'}), set food to that exact name.
+  Chicken: if the sentence says it had bone (with bone, bone-in, e.g. curry cut with bone), write food as "<name> (with bone)", e.g. "Chicken (with bone)", and count only the meat:
+  the bone is about 30% of the weight, so 100 g with bone is about 70 g of meat. If bone is not said, count it as boneless meat.
   A drink bought for money (e.g. Red Bull) is both an expense and a food.
 - food_repeat: the user ate the same as before, e.g. "same breakfast as yesterday". meal = that meal (null = the whole day). from_date = the day to copy (YYYY-MM-DD).
 - hotwheels_add: a Hot Wheels / diecast car got. car_name = the car model (e.g. "Hot Wheels Red Bull" means the Red Bull racing car, not the drink).

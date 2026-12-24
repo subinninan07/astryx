@@ -1,7 +1,7 @@
 import { sql, istToday, istTime } from './db';
 import { HttpError, type User } from './auth';
 import { parseSentence, parseVoiceNote, type VoiceNote } from './ai';
-import { addDays, billDates, carScore, isDay, matchName, GYM_MIN_STAY, GYM_MAX_STAY } from './util';
+import { addDays, billDates, carScore, isDay, matchName, withBone, GYM_MIN_STAY, GYM_MAX_STAY } from './util';
 
 const rupee = (v: number) => '₹' + Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const r1 = (v: unknown) => Math.round(Number(v ?? 0) * 10) / 10;
@@ -93,7 +93,8 @@ export async function handleSentence(user: User, text: string, source: 'voice' |
 
     } else if (a.intent === 'food' && a.food) {
       const qty = a.qty && a.qty > 0 ? a.qty : 1;
-      const mf = matchName(ctx.mine, a.food);
+      // A saved food is used only when both say "with bone" or both do not.
+      const mf = matchName(ctx.mine.filter((m) => withBone(m.name) === withBone(a.food!)), a.food);
       const v = mf
         ? Object.fromEntries(NUT.map((k) => [k, Number(mf[k]) * qty]))
         : { calories: a.calories, protein: a.protein_g, carbs: a.carbs_g, fat: a.fat_g, fiber: a.fiber_g, sugar: a.sugar_g };
