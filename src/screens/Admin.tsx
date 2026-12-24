@@ -1,0 +1,161 @@
+import { useEffect, useState } from 'react';
+import { api } from '../api';
+import { useApp } from '../App';
+import { Bar, Icon, Sheet } from '../ui';
+
+type Limits = { perUserDaily: number; totalDaily: number; perMinute: number; maxUsers: number };
+type AUser = { id: number; username: string; is_admin: boolean; paused: boolean; daily_limit: number | null; calls: number; locked: boolean };
+
+const LABELS: [keyof Limits, string][] = [
+  ['perUserDaily', 'Default calls per user / day'],
+  ['totalDaily', 'Total calls / day (all users)'],
+  ['perMinute', 'Calls per minute'],
+  ['maxUsers', 'Max users'],
+];
+
+export default function Admin() {
+  const { go, toast, me } = useApp();
+  const [d, setD] = useState<{ limits: Limits; users: AUser[]; total: number; shortcutLink: string; backup: { on: boolean; today: number } } | null>(null);
+  const [lim, setLim] = useState<Record<keyof Limits, string> | null>(null);
+  const [link, setLink] = useState('');
+  const [user, setUser] = useState<AUser | null>(null);
+  const [adding, setAdding] = useState(false);
+  const load = () => api('admin').then((r) => {
+    setD(r);
+    setLim(Object.fromEntries(Object.entries(r.limits).map(([k, v]) => [k, String(v)])) as any);
+    setLink(r.shortcutLink);
+  }).catch((e) => toast(e.message));
+  useEffect(() => { load(); }, []);
+  if (!d || !lim) return <div className="page dim">Loading…</div>;
+
+  const limOk = LABELS.every(([k]) => Number(lim[k]) >= 1);
+  const pct = (d.total / (d.limits.totalDaily || 1)) * 100;
+  async function saveLimits() {
+    await api('admin/limits', 'PATCH', Object.fromEntries(LABELS.map(([k]) => [k, Number(lim![k])])));
+    toast('Limits saved'); load();
+  }
+  async function saveLink() { await api('admin/shortcut', 'PATCH', { link }); toast(link ? 'Shortcut link saved' : 'Shortcut link removed'); load(); }
+
+  return (
+    <div className="page">
+      <div className="row"><button className="link" aria-label="Back" onClick={() => go('settings')}><Icon name="back" /></button><h1 className="grow">Admin</h1>
+        <span className="tag" style={{ background: 'var(--orange)', color: '#0A0C18' }}>ADMIN ONLY</span></div>
+
+      <div className={'card' + (pct >= 80 ? ' warn' : '')} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div className="between s13"><b>AI calls today (all users)</b><span>{d.total} / {d.limits.totalDaily}</span></div>
+        <Bar pct={pct} color={pct >= 100 ? 'var(--bad)' : pct >= 80 ? 'var(--orange)' : 'var(--teal)'} />
+        <div className="small dim">{pct >= 80 ? `${Math.round(pct)}% used. Voice stops for everyone at the limit. ` : ''}Gemini free tier · resets at {me.resetsAt} IST · cost ₹0</div>
+        <div className="small dim">
+          {d.backup.on
+            ? `Backup AI (Groq) is on · answered ${d.backup.today} of today's calls when Gemini failed.`
+            : 'Backup AI (Groq) is off. Add GROQ_API_KEY in Netlify to turn it on (see README).'}
+        </div>
+      </div>
+
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <span className="small dim">Limits</span>
+        {LABELS.map(([k, label]) => (
+          <div key={k} className="between"><span className="s13">{label}</span>
+            <input inputMode="numeric" value={lim[k]} onChange={(e) => setLim({ ...lim, [k]: e.target.value.replace(/\D/g, '') })} style={{ width: 90, textAlign: 'center', borderColor: Number(lim[k]) >= 1 ? undefined : 'var(--bad)' }} /></div>
+        ))}
+        <div className="small dim">Each limit must be 1 or more. Keep the total under Gemini's free daily limit (see AI Studio) and calls per minute under 15.</div>
+        <button onClick={saveLimits} disabled={!limOk}>Save limits</button>
+      </div>
+
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <span className="small dim">Shortcut link for everyone</span>
+        <div className="s13 dim">Build the Shortcut once with an Import Question for the key (see README), then Share → Copy iCloud Link and paste it here. Friends then set up voice with one tap.</div>
+        <input placeholder="https://www.icloud.com/shortcuts/..." value={link} onChange={(e) => setLink(e.target.value)} autoCapitalize="none" />
+        <button className="ghost" onClick={saveLink}>Save link</button>
+      </div>
+
+      <div className="card list" style={{ padding: '2px 14px' }}>
+        <div className="between small dim" style={{ padding: '10px 0 4px' }}><span>Users · {d.users.length}</span><span>used today / limit</span></div>
+        {d.users.map((u) => {
+          const limit = u.paused ? 0 : u.daily_limit ?? d.limits.perUserDaily;
+          return (
+            <button key={u.id} className="it" style={{ color: u.paused ? 'var(--dim)' : 'var(--text)' }} onClick={() => setUser(u)}>
+              <span className="grow"><b>{u.username}</b> {u.is_admin && <span className="small" style={{ color: 'var(--accent2)' }}>admin</span>}{u.paused && ' · paused'}{u.locked && <span className="small" style={{ color: 'var(--bad)' }}> · locked</span>} ›</span>
+              <span className="s13" style={{ color: Number(u.calls) >= limit && limit > 0 ? 'var(--bad)' : undefined }}>{u.calls} / {limit}</span>
+              {u.daily_limit != null && <span className="small dim">custom</span>}
+            </button>
+          );
+        })}
+      </div>
+      <button onClick={() => setAdding(true)}>+ Add user</button>
+      {user && <UserSheet u={user} def={d.limits.perUserDaily} self={user.id === me.user.id} onClose={() => { setUser(null); load(); }} />}
+      {adding && <AddUser onClose={() => { setAdding(false); load(); }} />}
+    </div>
+  );
+}
+
+function UserSheet({ u, def, self, onClose }: { u: AUser; def: number; self: boolean; onClose: () => void }) {
+  const { toast } = useApp();
+  const [custom, setCustom] = useState(u.daily_limit != null);
+  const [limit, setLimit] = useState(u.daily_limit ?? def);
+  const [paused, setPaused] = useState(u.paused);
+  const [admin, setAdmin] = useState(u.is_admin);
+  const [pin, setPin] = useState('');
+  async function save() {
+    try {
+      await api(`admin/users/${u.id}`, 'PATCH', { daily_limit: custom ? limit : null, paused, is_admin: admin, ...(pin ? { pin } : {}) });
+      toast(pin ? 'Saved. The new PIN works now and old logins are ended.' : 'Saved'); onClose();
+    } catch (e: any) { toast(e.message); }
+  }
+  async function unlock() { await api(`admin/users/${u.id}`, 'PATCH', { unlock: true }); toast(`${u.username} is unlocked`); onClose(); }
+  async function remove() {
+    if (prompt(`This deletes ${u.username} and all their data for good. Type their username to confirm.`) !== u.username) return;
+    await api(`admin/users/${u.id}`, 'DELETE');
+    toast(`${u.username} deleted`); onClose();
+  }
+  return (
+    <Sheet onClose={onClose}>
+      <h2>{u.username}</h2>
+      <div className="small dim">{u.calls} calls used today</div>
+      {u.locked && (
+        <div className="card warn s13" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          Locked for 15 minutes after 5 wrong PINs.
+          <button className="ghost" onClick={unlock}>Unlock now</button>
+        </div>
+      )}
+      <div className="card" style={{ background: 'var(--card2)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <b className="s13">AI calls per day</b>
+        <div className="grid2">
+          <button className={'chip' + (!custom ? ' on' : '')} onClick={() => setCustom(false)}>Use default ({def})</button>
+          <button className={'chip' + (custom ? ' on' : '')} onClick={() => setCustom(true)}>Custom limit</button>
+        </div>
+        {custom && (
+          <div className="row">
+            <button className="ghost" aria-label="Lower limit" onClick={() => setLimit(Math.max(0, limit - 5))}>−</button>
+            <div className="grow" style={{ textAlign: 'center' }}><div className="num" style={{ fontSize: 30 }}>{limit}</div><div className="small dim">calls / day</div></div>
+            <button className="ghost" aria-label="Raise limit" onClick={() => setLimit(limit + 5)}>+</button>
+          </div>
+        )}
+        <div className="small dim">All users together still stop at the daily total.</div>
+      </div>
+      {!self && <label className="row" style={{ flexDirection: 'row', color: 'var(--text)', fontSize: 15 }}><span className="grow">Pause this user</span><input type="checkbox" checked={paused} onChange={(e) => setPaused(e.target.checked)} style={{ width: 22, height: 22 }} /></label>}
+      {!self && <label className="row" style={{ flexDirection: 'row', color: 'var(--text)', fontSize: 15 }}><span className="grow">Make admin</span><input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} style={{ width: 22, height: 22 }} /></label>}
+      <label>Reset PIN (leave empty to keep). This logs them out everywhere.<input inputMode="numeric" type="password" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))} /></label>
+      <button onClick={save} disabled={pin.length > 0 && pin.length !== 4}>Save</button>
+      {!self && <button className="link" style={{ color: 'var(--bad)' }} onClick={remove}>Delete this user and all their data</button>}
+    </Sheet>
+  );
+}
+
+function AddUser({ onClose }: { onClose: () => void }) {
+  const { toast } = useApp();
+  const [username, setUsername] = useState('');
+  const [pin, setPin] = useState('');
+  async function save() {
+    try { await api('admin/users', 'POST', { username: username.trim(), pin }); toast('User added. Share the username and PIN with them; they can change the PIN in Settings.'); onClose(); }
+    catch (e: any) { toast(e.message); }
+  }
+  return (
+    <Sheet onClose={onClose}>
+      <h2>Add user</h2>
+      <label>Username<input value={username} onChange={(e) => setUsername(e.target.value)} autoCapitalize="none" /></label>
+      <label>First PIN (4 digits)<input inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))} /></label>
+      <button onClick={save} disabled={!username.trim() || pin.length !== 4}>Add user</button>
+    </Sheet>
+  );
+}
