@@ -8,7 +8,7 @@ A free iPhone web app (PWA) to track expenses, food, gym days, body weight and a
 
 - App: React + TypeScript + Vite, installable PWA (`vite-plugin-pwa`)
 - Server: Netlify Functions — `netlify/functions/api.ts` (all requests) and `netlify/functions/remind.ts` (reminders, every 15 minutes)
-- Database: Netlify DB (Postgres by Neon). Tables are created on the first request.
+- Database: Postgres on a free Neon project, read from `NETLIFY_DATABASE_URL`. Tables are created on the first request.
 - Car photos: Netlify Blobs
 - AI: Google Gemini Flash-Lite (free tier), one call per sentence, fixed JSON schema. Groq (free tier) is the backup when Gemini fails.
 - Face ID: passkeys (SimpleWebAuthn)
@@ -16,17 +16,21 @@ A free iPhone web app (PWA) to track expenses, food, gym days, body weight and a
 
 ## Deploy (one time)
 
-1. Netlify → **Add new project → Import from Git → GitHub → astryx**. Keep the build settings from `netlify.toml` (it uses Node 22).
-2. Add a database: in the project, open **Extensions** and add **Neon / Netlify DB**. It sets `NETLIFY_DATABASE_URL`.
-   **Claim the database to a free Neon account the same day**, or it is deleted after about 7 days.
-3. **Project configuration → Environment variables**, add:
-   - `GEMINI_API_KEY` — from aistudio.google.com
-   - `SESSION_SECRET` — any long random text (40+ characters)
+1. Netlify → **Import from Git → GitHub → astryx**. Keep the build settings from `netlify.toml` (it uses Node 22). Pick the address now: Face ID and Home Screen installs are tied to it.
+2. New Netlify projects start private. **Manage → General → Visitor access → Project visibility → Public**, or friends, Shortcuts and reminders cannot reach it.
+3. Database: make a free project at neon.com (region **AWS US East 2 (Ohio)**, near Netlify's functions; Postgres only). Copy its connection string (the pooled one).
+   Netlify's own Netlify Database is not used: it is not free on the Free plan and needs migration files.
+4. **Manage → Keys and secrets → Add a key**, add:
+   - `NETLIFY_DATABASE_URL` — the Neon connection string
+   - `GEMINI_API_KEY` — from aistudio.google.com, in its own Google project with no billing
+   - `SESSION_SECRET` — long random text: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
    - Optional, for reminders: `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`. Make them on your computer with `npx web-push generate-vapid-keys`.
    - Optional, backup AI: `GROQ_API_KEY` — free from console.groq.com (no card). Used only when Gemini is busy, slow or out of quota. `GROQ_MODEL` changes the model (default `openai/gpt-oss-120b`).
-4. Deploy. **Right away**, open the site on the iPhone in **Safari**: whoever opens it first becomes the admin.
-5. Create the **admin account** (username + PIN, typed twice). Keep the PIN safe.
-6. Safari → Share → **Add to Home Screen**, and open Astryx from the Home Screen from now on.
+5. Deploy again so the keys take effect. **Right away**, open the site on the iPhone in **Safari**: whoever opens it first becomes the admin.
+6. Create the **admin account** (username + PIN, typed twice). Keep the PIN safe.
+7. Safari → Share → **Add to Home Screen**, and open Astryx from the Home Screen from now on.
+
+Netlify's Free plan has 300 credits a month and each production deploy uses 15. When they run out the site pauses until next month. Push changes together, not one by one.
 
 ## On each iPhone
 
