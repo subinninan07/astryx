@@ -3,15 +3,36 @@ import { api } from '../api';
 import { useApp } from '../App';
 import { Bar, Icon, Sheet } from '../ui';
 
-type Limits = { perUserDaily: number; totalDaily: number; perMinute: number; maxUsers: number };
-type AUser = { id: number; username: string; is_admin: boolean; paused: boolean; daily_limit: number | null; calls: number; locked: boolean };
+type Limits = { perUserDaily: number; totalDaily: number; perMinute: number; maxUsers: number; gymMinutes: number };
+type AUser = {
+  id: number; username: string; is_admin: boolean; paused: boolean; daily_limit: number | null; calls: number; locked: boolean; sections: string[];
+  one_ai: number; calls7: number; calls30: number; entries7: number; last_seen: string | null; last_entry: string | null;
+  m_expenses: number; m_foods: number; m_cars: number; m_gym: number;
+};
+
+function ago(t: string | null) {
+  if (!t) return 'never';
+  const min = Math.round((Date.now() - new Date(t).getTime()) / 60000);
+  if (min < 2) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `${h} h ago`;
+  const days = Math.round(h / 24);
+  return `${days} ${days === 1 ? 'day' : 'days'} ago`;
+}
+const MONTH_COUNTS: [string, keyof AUser, string, string][] = [['expenses', 'm_expenses', 'expense', 'expenses'], ['food', 'm_foods', 'food', 'foods'], ['diecast', 'm_cars', 'diecast', 'diecast'], ['gym', 'm_gym', 'gym day', 'gym days']];
+
+export const SECTION_LABELS: Record<string, string> = { expenses: 'Money', bills: 'Bills', food: 'Food', gym: 'Gym', diecast: 'Diecast' };
+const ALL_SECTIONS = Object.keys(SECTION_LABELS);
 
 const LABELS: [keyof Limits, string][] = [
   ['perUserDaily', 'Default calls per user / day'],
   ['totalDaily', 'Total calls / day (all users)'],
   ['perMinute', 'Calls per minute'],
   ['maxUsers', 'Max users'],
+  ['gymMinutes', 'Gym: shortest stay that counts (min)'],
 ];
+const limitOk = (k: keyof Limits, v: string) => (k === 'gymMinutes' ? Number(v) >= 5 && Number(v) <= 240 : Number(v) >= 1);
 
 export default function Admin() {
   const { go, toast, me } = useApp();
@@ -28,7 +49,7 @@ export default function Admin() {
   useEffect(() => { load(); }, []);
   if (!d || !lim) return <div className="page dim">Loading…</div>;
 
-  const limOk = LABELS.every(([k]) => Number(lim[k]) >= 1);
+  const limOk = LABELS.every(([k]) => limitOk(k, lim[k]));
   const pct = (d.total / (d.limits.totalDaily || 1)) * 100;
   async function saveLimits() {
     await api('admin/limits', 'PATCH', Object.fromEntries(LABELS.map(([k]) => [k, Number(lim![k])])));
@@ -47,8 +68,8 @@ export default function Admin() {
         <div className="small dim">{pct >= 80 ? `${Math.round(pct)}% used. Voice stops for everyone at the limit. ` : ''}Gemini free tier · resets at {me.resetsAt} IST · cost ₹0</div>
         <div className="small dim">
           {d.backup.on
-            ? `Backup AI (Groq) is on · answered ${d.backup.today} of today's calls when Gemini failed.`
-            : 'Backup AI (Groq) is off. Add GROQ_API_KEY in Netlify to turn it on (see README).'}
+            ? `Two-AI check is on: Gemini and Groq read every voice entry. Today ${d.backup.today} ${d.backup.today === 1 ? 'entry was' : 'entries were'} checked by one AI only (the other was busy).`
+            : 'Two-AI check is off: only Gemini reads voice entries. Add GROQ_API_KEY in Netlify to turn on the Groq check (see README).'}
         </div>
       </div>
 
@@ -56,9 +77,9 @@ export default function Admin() {
         <span className="small dim">Limits</span>
         {LABELS.map(([k, label]) => (
           <div key={k} className="between"><span className="s13">{label}</span>
-            <input inputMode="numeric" value={lim[k]} onChange={(e) => setLim({ ...lim, [k]: e.target.value.replace(/\D/g, '') })} style={{ width: 90, textAlign: 'center', borderColor: Number(lim[k]) >= 1 ? undefined : 'var(--bad)' }} /></div>
+            <input inputMode="numeric" value={lim[k]} onChange={(e) => setLim({ ...lim, [k]: e.target.value.replace(/\D/g, '') })} style={{ width: 90, textAlign: 'center', borderColor: limitOk(k, lim[k]) ? undefined : 'var(--bad)' }} /></div>
         ))}
-        <div className="small dim">Each limit must be 1 or more. Keep the total under Gemini's free daily limit (see AI Studio) and calls per minute under 15.</div>
+        <div className="small dim">Each limit must be 1 or more. Keep the total under Gemini's free daily limit (see AI Studio) and calls per minute under 15. A gym visit shorter than the gym minutes (5 to 240) is not counted.</div>
         <button onClick={saveLimits} disabled={!limOk}>Save limits</button>
       </div>
 
@@ -75,7 +96,9 @@ export default function Admin() {
           const limit = u.paused ? 0 : u.daily_limit ?? d.limits.perUserDaily;
           return (
             <button key={u.id} className="it" style={{ color: u.paused ? 'var(--dim)' : 'var(--text)' }} onClick={() => setUser(u)}>
-              <span className="grow"><b>{u.username}</b> {u.is_admin && <span className="small" style={{ color: 'var(--accent2)' }}>admin</span>}{u.paused && ' · paused'}{u.locked && <span className="small" style={{ color: 'var(--bad)' }}> · locked</span>} ›</span>
+              <span className="grow"><b>{u.username}</b> {u.is_admin && <span className="small" style={{ color: 'var(--accent2)' }}>admin</span>}{u.paused && ' · paused'}{u.locked && <span className="small" style={{ color: 'var(--bad)' }}> · locked</span>} ›
+                <span className="small dim" style={{ display: 'block', fontWeight: 400 }}>{u.sections.map((s) => SECTION_LABELS[s] ?? s).join(' · ')}</span>
+                <span className="small dim" style={{ display: 'block', fontWeight: 400 }}>Last 7 days: {u.calls7} AI calls · opened {ago(u.last_seen)}</span></span>
               <span className="s13" style={{ color: Number(u.calls) >= limit && limit > 0 ? 'var(--bad)' : undefined }}>{u.calls} / {limit}</span>
               {u.daily_limit != null && <span className="small dim">custom</span>}
             </button>
@@ -89,8 +112,20 @@ export default function Admin() {
   );
 }
 
+function SectionPicker({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const flip = (id: string) => onChange(value.includes(id) ? value.filter((x) => x !== id) : [...value, id]);
+  return (
+    <div className="card" style={{ background: 'var(--card2)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <b className="s13">What they can use</b>
+      <div className="chips">{ALL_SECTIONS.map((id) => <button key={id} className={'chip' + (value.includes(id) ? ' on' : '')} onClick={() => flip(id)}>{value.includes(id) ? '✓ ' : ''}{SECTION_LABELS[id]}</button>)}</div>
+      <div className="small dim">They see only these tabs, and voice works only for these. At least one.</div>
+    </div>
+  );
+}
+
 function UserSheet({ u, def, self, onClose }: { u: AUser; def: number; self: boolean; onClose: () => void }) {
-  const { toast } = useApp();
+  const { toast, reload } = useApp();
+  const [sections, setSections] = useState<string[]>(u.sections);
   const [custom, setCustom] = useState(u.daily_limit != null);
   const [limit, setLimit] = useState(u.daily_limit ?? def);
   const [paused, setPaused] = useState(u.paused);
@@ -98,8 +133,9 @@ function UserSheet({ u, def, self, onClose }: { u: AUser; def: number; self: boo
   const [pin, setPin] = useState('');
   async function save() {
     try {
-      await api(`admin/users/${u.id}`, 'PATCH', { daily_limit: custom ? limit : null, paused, is_admin: admin, ...(pin ? { pin } : {}) });
+      await api(`admin/users/${u.id}`, 'PATCH', { daily_limit: custom ? limit : null, paused, is_admin: admin, sections, ...(pin ? { pin } : {}) });
       toast(pin ? 'Saved. The new PIN works now and old logins are ended.' : 'Saved'); onClose();
+      if (self) await reload();
     } catch (e: any) { toast(e.message); }
   }
   async function unlock() { await api(`admin/users/${u.id}`, 'PATCH', { unlock: true }); toast(`${u.username} is unlocked`); onClose(); }
@@ -111,7 +147,19 @@ function UserSheet({ u, def, self, onClose }: { u: AUser; def: number; self: boo
   return (
     <Sheet onClose={onClose}>
       <h2>{u.username}</h2>
-      <div className="small dim">{u.calls} calls used today</div>
+      <div className="card" style={{ background: 'var(--card2)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <b className="s13">Usage</b>
+        <div className="between s13"><span className="dim">AI calls today</span><span>{u.calls} / {u.paused ? 0 : u.daily_limit ?? def}</span></div>
+        {u.one_ai > 0 && <div className="between s13"><span className="dim">Checked by one AI only today</span><span>{u.one_ai}</span></div>}
+        <div className="between s13"><span className="dim">AI calls, last 7 / 30 days</span><span>{u.calls7} / {u.calls30}</span></div>
+        <div className="between s13"><span className="dim">Voice and typed entries, last 7 days</span><span>{u.entries7}</span></div>
+        <div className="between s13"><span className="dim">Last opened the app</span><span>{ago(u.last_seen)}</span></div>
+        <div className="between s13"><span className="dim">Last voice or typed entry</span><span>{ago(u.last_entry)}</span></div>
+        {MONTH_COUNTS.some(([s]) => u.sections.includes(s)) && (
+          <div className="small dim">This month: {MONTH_COUNTS.filter(([s]) => u.sections.includes(s)).map(([, k, one, many]) => `${u[k]} ${u[k] === 1 ? one : many}`).join(' · ')}</div>
+        )}
+      </div>
+      <SectionPicker value={sections} onChange={setSections} />
       {u.locked && (
         <div className="card warn s13" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           Locked for 15 minutes after 5 wrong PINs.
@@ -136,7 +184,7 @@ function UserSheet({ u, def, self, onClose }: { u: AUser; def: number; self: boo
       {!self && <label className="row" style={{ flexDirection: 'row', color: 'var(--text)', fontSize: 15 }}><span className="grow">Pause this user</span><input type="checkbox" checked={paused} onChange={(e) => setPaused(e.target.checked)} style={{ width: 22, height: 22 }} /></label>}
       {!self && <label className="row" style={{ flexDirection: 'row', color: 'var(--text)', fontSize: 15 }}><span className="grow">Make admin</span><input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} style={{ width: 22, height: 22 }} /></label>}
       <label>Reset PIN (leave empty to keep). This logs them out everywhere.<input inputMode="numeric" type="password" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))} /></label>
-      <button onClick={save} disabled={pin.length > 0 && pin.length !== 4}>Save</button>
+      <button onClick={save} disabled={(pin.length > 0 && pin.length !== 4) || !sections.length}>Save</button>
       {!self && <button className="link" style={{ color: 'var(--bad)' }} onClick={remove}>Delete this user and all their data</button>}
     </Sheet>
   );
@@ -146,8 +194,9 @@ function AddUser({ onClose }: { onClose: () => void }) {
   const { toast } = useApp();
   const [username, setUsername] = useState('');
   const [pin, setPin] = useState('');
+  const [sections, setSections] = useState<string[]>(ALL_SECTIONS);
   async function save() {
-    try { await api('admin/users', 'POST', { username: username.trim(), pin }); toast('User added. Share the username and PIN with them; they can change the PIN in Settings.'); onClose(); }
+    try { await api('admin/users', 'POST', { username: username.trim(), pin, sections }); toast('User added. Share the username and PIN with them; they can change the PIN in Settings.'); onClose(); }
     catch (e: any) { toast(e.message); }
   }
   return (
@@ -155,7 +204,8 @@ function AddUser({ onClose }: { onClose: () => void }) {
       <h2>Add user</h2>
       <label>Username<input value={username} onChange={(e) => setUsername(e.target.value)} autoCapitalize="none" /></label>
       <label>First PIN (4 digits)<input inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))} /></label>
-      <button onClick={save} disabled={!username.trim() || pin.length !== 4}>Add user</button>
+      <SectionPicker value={sections} onChange={setSections} />
+      <button onClick={save} disabled={!username.trim() || pin.length !== 4 || !sections.length}>Add user</button>
     </Sheet>
   );
 }

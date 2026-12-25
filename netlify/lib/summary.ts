@@ -20,7 +20,7 @@ export async function monthSummary(user: User, month: string) {
     sql`SELECT COUNT(*) FILTER (WHERE went)::int AS went, COUNT(*) FILTER (WHERE went AND day = ${istToday()}::date)::int AS today
         FROM gym_days WHERE user_id = ${uid} AND day >= ${from}::date AND day < ${to}::date`,
     sql`SELECT kg::float AS kg FROM weights WHERE user_id = ${uid} AND day >= ${from}::date AND day < ${to}::date ORDER BY day`,
-    sql`SELECT COUNT(*)::int AS added, COALESCE(SUM(price),0)::float AS spent FROM cars
+    sql`SELECT COUNT(*)::int AS added, COALESCE(SUM(price) FILTER (WHERE to_expense),0)::float AS spent FROM cars
         WHERE user_id = ${uid} AND NOT wanted AND (created_at AT TIME ZONE 'Asia/Kolkata')::date >= ${from}::date
           AND (created_at AT TIME ZONE 'Asia/Kolkata')::date < ${to}::date`,
     sql`SELECT to_char(MIN(day), 'YYYY-MM-DD') AS day FROM gym_days WHERE user_id = ${uid}`,

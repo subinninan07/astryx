@@ -16,7 +16,7 @@ export function GymAsk() {
     return (
       <div className="card" style={{ borderColor: 'var(--orange)', display: 'flex', flexDirection: 'column', gap: 8 }}>
         <b style={{ color: 'var(--orange)' }}>At the gym since {clockIST(me.gymArrivedAt)}</b>
-        <div className="s13 dim">It is marked by itself when you leave, if you stayed 20 min or more.</div>
+        <div className="s13 dim">It is marked by itself when you leave, if you stayed {me.gymMinutes} min or more.</div>
         <button className="link" style={{ alignSelf: 'flex-start' }} onClick={() => answer(true)}>Mark it now</button>
       </div>
     );

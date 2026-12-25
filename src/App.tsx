@@ -8,13 +8,14 @@ import Money from './screens/Money';
 import Food from './screens/Food';
 import Gym from './screens/Gym';
 import Cars from './screens/Cars';
+import Bills from './screens/Bills';
 import History from './screens/History';
 import Settings from './screens/Settings';
 import Admin from './screens/Admin';
 import Summary from './screens/Summary';
 import AssignAccount from './screens/AssignAccount';
 
-export type Screen = 'home' | 'money' | 'food' | 'gym' | 'cars' | 'history' | 'settings' | 'admin' | 'summary';
+export type Screen = 'home' | 'money' | 'bills' | 'food' | 'gym' | 'cars' | 'history' | 'settings' | 'admin' | 'summary';
 
 type Ctx = {
   me: Me; data: Data; month: string; setMonth: (m: string) => void; offline: boolean;
@@ -26,9 +27,10 @@ export const useApp = () => useContext(AppCtx);
 const TABS: { id: Screen; label: string; icon: string; section?: string }[] = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'money', label: 'Money', icon: 'money', section: 'expenses' },
+  { id: 'bills', label: 'Bills', icon: 'bell', section: 'bills' },
   { id: 'food', label: 'Food', icon: 'food', section: 'food' },
   { id: 'gym', label: 'Gym', icon: 'gym', section: 'gym' },
-  { id: 'cars', label: 'Cars', icon: 'car', section: 'hotwheels' },
+  { id: 'cars', label: 'Diecast', icon: 'car', section: 'diecast' },
 ];
 
 export default function App() {
@@ -118,6 +120,7 @@ export default function App() {
       {offline && <div className="small" style={{ background: 'var(--warnbg)', color: 'var(--warn)', textAlign: 'center', padding: 'calc(env(safe-area-inset-top) + 4px) 8px 4px' }}>Can't reach Astryx · showing saved data · <u onClick={() => reload().catch(() => {})}>retry</u></div>}
       {screen === 'home' && <Home />}
       {screen === 'money' && <Money />}
+      {screen === 'bills' && <Bills />}
       {screen === 'food' && <Food />}
       {screen === 'gym' && <Gym />}
       {screen === 'cars' && <Cars />}

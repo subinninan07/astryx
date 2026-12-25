@@ -41,6 +41,13 @@ export async function api<T = any>(path: string, method = 'GET', body?: unknown)
   return data as T;
 }
 
+// A file from the server (e.g. a photo), as a Blob.
+export async function apiBlob(path: string): Promise<Blob> {
+  const res = await send(path, 'GET');
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? 'Could not get that photo');
+  return res.blob();
+}
+
 // Opens the iPhone share sheet so the file can be saved to Files; plain download elsewhere.
 export async function download(path: string, filename: string) {
   const res = await send(path, 'GET');
@@ -93,7 +100,7 @@ export type User = {
 export type Me = {
   user: User; callsToday: number; callLimit: number; hasFaceId: boolean; hasPush: boolean;
   pushKey: string | null; resetsAt: string; shortcutLink: string; totalToday?: number; totalLimit?: number;
-  gymLinks: { arrive: string; leave: string }; gymArrivedAt: string | null;
+  gymLinks: { arrive: string; leave: string }; gymArrivedAt: string | null; gymMinutes: number;
 };
 export type Data = {
   month: string; expenses: any[]; categories: any[]; accounts: any[]; foods: any[]; myFoods: any[];

@@ -1,9 +1,10 @@
-import { addMonths, dayOf, monthName, plural, rupee, sum, todayIST } from '../api';
+import { addMonths, dayOf, monthName, rupee, sum, todayIST } from '../api';
 import { useApp } from '../App';
 import { Bar, Icon, Ring } from '../ui';
 import AddButton from './Add';
 import { GymAsk } from './Gym';
-import { EntryButtons } from './History';
+import { AskCard, EntryButtons } from './History';
+import { daysUntil, dueText, nextDue } from './Bills';
 
 
 export default function Home() {
@@ -20,7 +21,10 @@ export default function Home() {
   const last = data.history[0];
   const lastIsToday = last && new Date(last.created_at).toDateString() === new Date().toDateString();
   const owned = data.cars.filter((c) => !c.wanted);
+  const dueSoon = data.recurring.filter((b) => b.active).map((b) => ({ ...b, next: nextDue(Number(b.day), today) }))
+    .filter((b) => daysUntil(b.next, today) <= 2).sort((a, b) => a.next.localeCompare(b.next));
   const showSummary = Number(today.slice(8, 10)) <= 7;
+  const asking = data.history.filter((h) => h.status !== 'undone' && (h.pending ?? []).length);
   const aiWarn = u.is_admin && me.totalLimit && (me.totalToday ?? 0) >= me.totalLimit * 0.8;
 
   return (
@@ -42,6 +46,14 @@ export default function Home() {
           AI calls today (all users): {me.totalToday} of {me.totalLimit}. Voice stops for everyone at the limit. It resets at {me.resetsAt} IST.
         </button>
       )}
+
+      {asking.slice(0, 2).map((h) => (
+        <div key={h.id} className="card s13" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="between"><b>Needs your answer</b><span className="small dim">"{h.text}"</span></div>
+          {h.pending.map((q: any) => <AskCard key={q.n} h={h} q={q} />)}
+        </div>
+      ))}
+      {asking.length > 2 && <button className="link" onClick={() => go('history')}>{asking.length - 2} more to answer in History</button>}
 
       {!data.history.length && (
         <div className="card s13" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -104,12 +116,21 @@ export default function Home() {
         </div>
       )}
 
-      {has('hotwheels') && (
+      {has('bills') && dueSoon.length > 0 && (
+        <button className="card" style={{ textAlign: 'left', color: 'var(--text)', fontWeight: 400, display: 'flex', flexDirection: 'column', gap: 6 }} onClick={() => go('bills')}>
+          <span className="s13 dim" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Icon name="bell" size={14} />Bills due soon</span>
+          {dueSoon.slice(0, 3).map((b) => (
+            <span key={b.id} className="between s13"><span><b>{b.item}</b> <span style={{ color: daysUntil(b.next, today) === 0 ? 'var(--orange)' : 'var(--dim)' }}>{dueText(b.next)}</span></span>{b.amount != null && <b>{rupee(b.amount)}</b>}</span>
+          ))}
+        </button>
+      )}
+
+      {has('diecast') && (
         <button className="card row" style={{ color: 'var(--text)', textAlign: 'left', fontWeight: 400 }} onClick={() => go('cars')}>
           <span style={{ width: 48, height: 48, borderRadius: 14, background: 'var(--warnbg)', display: 'grid', placeItems: 'center', color: 'var(--orange)' }}><Icon name="car" size={26} /></span>
-          <span className="grow"><span className="num" style={{ fontSize: 22, display: 'block' }}>{plural(owned.length, 'car')}</span>
+          <span className="grow"><span className="num" style={{ fontSize: 22, display: 'block' }}>{owned.length} diecast</span>
             <span className="small dim">{owned.filter((c) => c.got_how === 'gift').length} gifts · {data.cars.length - owned.length} on wishlist</span></span>
-          <span className="s13" style={{ color: 'var(--accent2)', fontWeight: 600 }}>Check a car</span>
+          <span className="s13" style={{ color: 'var(--accent2)', fontWeight: 600 }}>Check a model</span>
         </button>
       )}
 

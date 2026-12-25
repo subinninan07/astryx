@@ -1,5 +1,5 @@
-:root{--bg:#0A0C18;--card:#141729;--card2:#0F1222;--line:#23284A;--line2:#3A4070;--text:#EDEEF7;--dim:#9BA0C0;--accent:#8F7BFF;--accent2:#B3A6FF;--teal:#38D9C0;--orange:#FF9F5A;--warn:#FFC79A;--warnbg:#2A1F14;--warnline:#5A3A1E;--bad:#FF8A96;--dock:max(72px,calc(env(safe-area-inset-bottom) + 10px))}
-/* --dock: gap under the tab bar, so Netlify's free-plan badge (bottom right, about 64px tall) never sits on a button. */
+:root{--bg:#0A0C18;--card:#141729;--card2:#0F1222;--line:#23284A;--line2:#3A4070;--text:#EDEEF7;--dim:#9BA0C0;--accent:#8F7BFF;--accent2:#B3A6FF;--teal:#38D9C0;--orange:#FF9F5A;--warn:#FFC79A;--warnbg:#2A1F14;--warnline:#5A3A1E;--bad:#FF8A96;--dock:max(14px,calc(env(safe-area-inset-bottom) + 4px))}
+/* --dock: gap under the tab bar, just above the iPhone home bar. */
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html{background:var(--bg);-webkit-text-size-adjust:100%}
 body{margin:0;color:var(--text);font:15px Inter,system-ui,sans-serif}
@@ -55,6 +55,21 @@ button:disabled{opacity:.5}
 input[type=date],input[type=time]{-webkit-appearance:none;appearance:none;display:block;min-width:0;max-width:100%;min-height:48px;text-align:left}
 input::-webkit-date-and-time-value{text-align:left}
 label{min-width:0}
+.gallery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.gcard{position:relative;display:flex;flex-direction:column;padding:0;min-height:0;background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;color:var(--text);text-align:left;font-weight:400}
+.gcard img,.gcard .gph{display:grid;place-items:center;width:100%;aspect-ratio:1;object-fit:cover;background:var(--card2);color:var(--line2)}
+.gcard .gtext{display:flex;flex-direction:column;gap:3px;padding:9px 10px 11px;min-width:0}
+.gcard .gtext b{font-size:14px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.gcard .gtext span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gbadge{position:absolute;top:8px;right:8px;background:rgba(10,12,24,.78);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);border-radius:8px;padding:3px 7px;font-size:11px;font-weight:600}
+.gbadge.hunt{right:auto;left:8px;background:var(--orange);color:#0A0C18}
+.chips.scroll{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -18px;padding:0 18px}
+.chips.scroll::-webkit-scrollbar{display:none}
+.chips.scroll .chip{flex:none}
+.billday{width:42px;height:42px;flex:none;border-radius:12px;background:var(--card2);border:1px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.05}
+.billday b{font-size:16px}.billday span{font-size:9px;color:var(--dim)}
+label.check{flex-direction:row;align-items:center;gap:10px;color:var(--text);font-size:15px}
+label.check input{width:22px;height:22px;flex:none;accent-color:var(--accent)}
 .pick{display:flex;flex-direction:column;align-items:center;gap:8px;padding:18px 10px;font-weight:600}
 .pick svg{color:var(--accent2)}
 
@@ -86,3 +101,10 @@ button:active:not(:disabled){transform:scale(.97)}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}}
 .tabs button{border-radius:16px}
 .tabs button.on{background:rgba(143,123,255,.13)}
+
+.ask { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--orange); border-radius: 12px; padding: 10px; }
+.pickgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ppick { display: flex; flex-direction: column; gap: 4px; padding: 6px; min-height: 0; background: var(--card); border: 2px solid transparent; border-radius: 12px; color: var(--text); font-weight: 400; text-align: left; }
+.ppick.on { border-color: var(--accent); }
+.ppick img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #fff; border-radius: 8px; }
+.ppick span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

@@ -2,16 +2,17 @@ import { useState } from 'react';
 import { api, type Data, type Me } from '../api';
 
 const SECTIONS = [
-  { id: 'expenses', name: 'Expenses', desc: 'Spends, budget, accounts' },
+  { id: 'expenses', name: 'Money', desc: 'Spends, budget, accounts' },
+  { id: 'bills', name: 'Bills', desc: 'Subscriptions, rent, reminders' },
   { id: 'food', name: 'Food', desc: 'Protein, calories, nutrients' },
   { id: 'gym', name: 'Gym', desc: 'Gym days, goals, streak' },
-  { id: 'hotwheels', name: 'Hot Wheels', desc: 'Collection, duplicates' },
+  { id: 'diecast', name: 'Diecast', desc: 'Collection, wishlist, duplicates' },
 ];
 const DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
 export default function Setup({ me, data, onDone }: { me: Me; data: Data; onDone: () => Promise<void> }) {
   const [step, setStep] = useState(1);
-  const [sections, setSections] = useState<string[]>(me.user.sections);
+  const sections = me.user.sections;
   const [accounts, setAccounts] = useState<{ kind: 'bank' | 'card'; name: string }[]>(
     data.accounts.filter((a) => a.kind !== 'cash').map((a) => ({ kind: a.kind, name: a.name })),
   );
@@ -30,7 +31,6 @@ export default function Setup({ me, data, onDone }: { me: Me; data: Data; onDone
   const idx = steps.indexOf(step);
   const next = () => (idx < steps.length - 1 ? setStep(steps[idx + 1]) : finish());
 
-  const toggle = (id: string) => setSections((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
   const add = (kind: 'bank' | 'card', name: string) => name.trim() && setAccounts((a) => [...a, { kind, name: name.trim() }]);
 
   async function finish() {
@@ -39,7 +39,7 @@ export default function Setup({ me, data, onDone }: { me: Me; data: Data; onDone
       const existing = data.accounts.filter((a) => a.kind !== 'cash');
       for (const a of existing) if (!accounts.some((x) => x.kind === a.kind && x.name === a.name)) await api(`accounts/${a.id}`, 'DELETE');
       for (const a of accounts) if (!existing.some((x) => x.kind === a.kind && x.name === a.name)) await api('accounts', 'POST', a);
-      await api('me', 'PATCH', { sections, goals, gym_days: gymDays, gym_time: gymTime, total_budget: budget === '' ? null : Number(budget), setup_done: true });
+      await api('me', 'PATCH', { goals, gym_days: gymDays, gym_time: gymTime, total_budget: budget === '' ? null : Number(budget), setup_done: true });
       await onDone();
     } catch (e: any) { setErr(e.message); setBusy(false); }
   }
@@ -51,19 +51,17 @@ export default function Setup({ me, data, onDone }: { me: Me; data: Data; onDone
 
       {step === 1 && (
         <>
-          <h1>What do you want to track?</h1>
-          <div className="dim s13">Pick one or more. You only see what you pick.</div>
+          <h1>Welcome to Astryx</h1>
+          <div className="dim s13">Your admin turned these on for you:</div>
           <div className="grid2">
-            {SECTIONS.map((s) => {
-              const on = sections.includes(s.id);
-              return (
-                <button key={s.id} onClick={() => toggle(s.id)} className="card" style={{ textAlign: 'left', color: 'var(--text)', border: on ? '2px solid var(--accent)' : '1px solid var(--line)', background: on ? '#1C1A3A' : 'var(--card)' }}>
-                  <div style={{ fontWeight: 700 }}>{on ? '✓ ' : ''}{s.name}</div>
-                  <div className="small dim" style={{ fontWeight: 400, marginTop: 4 }}>{s.desc}</div>
-                </button>
-              );
-            })}
+            {SECTIONS.filter((s) => sections.includes(s.id)).map((s) => (
+              <div key={s.id} className="card" style={{ border: '1px solid var(--accent)' }}>
+                <div style={{ fontWeight: 700 }}>✓ {s.name}</div>
+                <div className="small dim" style={{ marginTop: 4 }}>{s.desc}</div>
+              </div>
+            ))}
           </div>
+          <div className="small dim">Need something else? Ask the admin.</div>
         </>
       )}
 

@@ -5,19 +5,21 @@ import {
   generateAuthenticationOptions, generateRegistrationOptions,
   verifyAuthenticationResponse, verifyRegistrationResponse,
 } from '@simplewebauthn/server';
-import { sql, ensureSchema, getLimits, getSetting, setSetting, DEFAULT_CATEGORIES, quotaDay, istToday } from '../lib/db';
+import { sql, ensureSchema, getLimits, getSetting, setSetting, DEFAULT_CATEGORIES, SECTIONS, quotaDay, istToday } from '../lib/db';
 import {
   HttpError, makeSession, userFromRequest, userFromVoiceKey, requireAdmin,
   hashKey, newVoiceKey, photoSig, checkPhotoSig, gymSig, checkGymSig, USER_COLS, type User,
 } from '../lib/auth';
-import { handleSentence, undoHistory, retryHistory, syncCarExpense, runBills, gymAuto } from '../lib/apply';
+import { handleSentence, undoHistory, retryHistory, answerHistory, syncCarExpense, runBills, gymAuto, estimateFood, SECTION_NAMES } from '../lib/apply';
+import { normBrand, normSeries } from '../../src/diecast';
 import { voiceNoteType } from '../lib/ai';
+import { findPhotos, fetchPhoto } from '../lib/photos';
 
 // Netlify refuses request bodies over 6 MB; a minute of normal-quality recording is far smaller.
 const MAX_VOICE_NOTE = 4 * 1024 * 1024;
 import { monthSummary } from '../lib/summary';
 import { sendPush, pushReady } from '../lib/push';
-import { addMonths, billStartMonth, csvCell, isDay, isMonth, resetTimeIST, GYM_HOLD } from '../lib/util';
+import { addMonths, billStartMonth, isDay, isMonth, resetTimeIST, GYM_HOLD } from '../lib/util';
 
 export const config = { path: '/api/*' };
 
@@ -29,12 +31,20 @@ const NAME = /^[a-zA-Z0-9._-]{3,24}$/;
 const MAX_TRIES = 5;
 const photos = () => getStore('car-photos');
 
-async function createUser(username: string, pin: string, isAdmin: boolean) {
+// The admin picks which sections each user sees; at least one.
+function readSections(v: unknown) {
+  const out = Array.isArray(v) ? SECTIONS.filter((s) => v.includes(s)) : [];
+  if (!out.length) throw new HttpError(400, 'Turn on at least one section');
+  return out;
+}
+
+async function createUser(username: string, pin: string, isAdmin: boolean, sections = SECTIONS) {
   if (!NAME.test(username)) throw new HttpError(400, 'Username: 3–24 letters, numbers, dot, dash or underscore');
   if (!PIN.test(pin)) throw new HttpError(400, 'PIN must be 4 digits');
   const exists = await sql`SELECT 1 FROM users WHERE lower(username) = lower(${username})`;
   if (exists.length) throw new HttpError(409, 'That username is taken');
-  const [u] = await sql`INSERT INTO users (username, pin_hash, is_admin) VALUES (${username}, ${await bcrypt.hash(pin, 10)}, ${isAdmin}) RETURNING id`;
+  const [u] = await sql`INSERT INTO users (username, pin_hash, is_admin, sections)
+                        VALUES (${username}, ${await bcrypt.hash(pin, 10)}, ${isAdmin}, ${sections}) RETURNING id`;
   for (const [name, color] of DEFAULT_CATEGORIES) {
     await sql`INSERT INTO categories (user_id, name, color) VALUES (${u.id}, ${name}, ${color})`;
   }
@@ -47,17 +57,19 @@ const TABLES: Record<string, string[]> = {
   expenses: ['item', 'amount', 'category_id', 'account_id', 'spent_on', 'skip_account'],
   foods: ['name', 'qty', 'meal', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar', 'eaten_on'],
   my_foods: ['name', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar'],
-  cars: ['name', 'series', 'year', 'color', 'kind', 'got_how', 'gift_from', 'price', 'wanted'],
+  cars: ['name', 'brand', 'series', 'year', 'color', 'got_how', 'gift_from', 'price', 'wanted', 'to_expense', 'photo_wanted'],
   categories: ['name', 'color', 'budget'],
   accounts: ['kind', 'name'],
-  recurring: ['item', 'amount', 'category_id', 'account_id', 'day', 'active'],
+  recurring: ['item', 'amount', 'category_id', 'account_id', 'day', 'active', 'remind', 'add_expense'],
 };
+// Rows of these tables belong to one section; a user without it cannot change them.
+const TABLE_SECTION: Record<string, string> = { expenses: 'expenses', foods: 'food', my_foods: 'food', cars: 'diecast', recurring: 'bills' };
 const REQUIRED: Record<string, string[]> = {
   expenses: ['item', 'spent_on'], foods: ['name', 'eaten_on'], my_foods: ['name'], cars: ['name'],
-  categories: ['name'], accounts: ['kind', 'name'], recurring: ['item', 'amount', 'day'],
+  categories: ['name'], accounts: ['kind', 'name'], recurring: ['item', 'day'],
 };
 const NUMS = new Set(['amount', 'qty', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar', 'budget', 'price', 'year', 'day', 'category_id', 'account_id']);
-const BOOLS = new Set(['skip_account', 'wanted', 'active']);
+const BOOLS = new Set(['skip_account', 'wanted', 'active', 'to_expense', 'remind', 'add_expense', 'photo_wanted']);
 const DATES = new Set(['spent_on', 'eaten_on']);
 const CHOICES: Record<string, string[]> = {
   got_how: ['bought', 'gift', 'other'],
@@ -77,6 +89,8 @@ function pick(table: string, body: any) {
     if (BOOLS.has(c)) return !!v;
     if (DATES.has(c) && !isDay(v)) throw new HttpError(400, 'That date is not valid');
     if (CHOICES[c] && !CHOICES[c].includes(String(v))) throw new HttpError(400, `Unknown ${c}`);
+    if (table === 'cars' && c === 'brand') return normBrand(String(v));
+    if (table === 'cars' && c === 'series') return normSeries(String(v));
     return String(v).trim().slice(0, 200);
   });
   return { cols, vals };
@@ -88,7 +102,6 @@ async function checkRow(user: User, table: string, cols: string[], vals: any[], 
     if ((creating || cols.includes(c)) && val(c) == null && !(creating && DATES.has(c))) throw new HttpError(400, `Please fill in ${c.replace('_', ' ')}`);
   }
   if (table === 'accounts' && cols.includes('kind') && !['bank', 'card', 'cash'].includes(val('kind'))) throw new HttpError(400, 'Unknown account type');
-  if (table === 'cars' && cols.includes('kind') && !['mainline', 'premium', 'treasure_hunt', 'other'].includes(val('kind'))) throw new HttpError(400, 'Unknown car type');
   if (table === 'recurring' && cols.includes('day') && !(Number.isInteger(val('day')) && val('day') >= 1 && val('day') <= 31)) throw new HttpError(400, 'Day must be 1 to 31');
   if (cols.includes('category_id') && val('category_id') != null) {
     const r = await sql`SELECT 1 FROM categories WHERE id = ${val('category_id')} AND user_id = ${user.id}`;
@@ -98,6 +111,10 @@ async function checkRow(user: User, table: string, cols: string[], vals: any[], 
     const r = await sql`SELECT 1 FROM accounts WHERE id = ${val('account_id')} AND user_id = ${user.id}`;
     if (!r.length) throw new HttpError(400, 'Unknown account');
   }
+}
+
+function checkBill(b: any) {
+  if (b.add_expense && !(Number(b.amount) > 0)) throw new HttpError(400, 'Add the amount, or turn off "Add to my expenses"');
 }
 
 function rp(req: Request) {
@@ -252,9 +269,13 @@ async function route(req: Request): Promise<Response> {
   // ---------- logged in ----------
   const user = await userFromRequest(req);
   const uid = user.id;
+  const needs = (section: string) => {
+    if (!user.sections.includes(section)) throw new HttpError(403, `${SECTION_NAMES[section]} is not turned on for you. Ask the admin.`);
+  };
 
   if (p0 === 'me' && m === 'GET') {
     const limits = await getLimits();
+    await sql`UPDATE users SET last_seen = now() WHERE id = ${uid} AND (last_seen IS NULL OR last_seen < now() - interval '10 minutes')`;
     const [[use], [pk], [push], [all], shortcutLink, [gym]] = await Promise.all([
       sql`SELECT calls FROM ai_usage WHERE user_id = ${uid} AND day = ${quotaDay()}`,
       sql`SELECT COUNT(*)::int AS n FROM passkeys WHERE user_id = ${uid}`,
@@ -269,7 +290,7 @@ async function route(req: Request): Promise<Response> {
       hasFaceId: pk.n > 0, hasPush: push.n > 0, pushKey: pushReady() ? process.env.VAPID_PUBLIC_KEY : null,
       resetsAt: resetTimeIST(), shortcutLink,
       gymLinks: { arrive: gymLink(url.origin, uid, gym.gym_link_v, 'arrive'), leave: gymLink(url.origin, uid, gym.gym_link_v, 'leave') },
-      gymArrivedAt: gym.arrived ?? null,
+      gymArrivedAt: gym.arrived ?? null, gymMinutes: limits.gymMinutes,
       ...(user.is_admin ? { totalToday: all.n, totalLimit: limits.totalDaily } : {}),
     });
   }
@@ -278,7 +299,7 @@ async function route(req: Request): Promise<Response> {
     return json({ ok: true });
   }
   if (p0 === 'me' && m === 'PATCH') {
-    const allowed = ['sections', 'goals', 'gym_days', 'gym_time', 'total_budget', 'setup_done'];
+    const allowed = ['goals', 'gym_days', 'gym_time', 'total_budget', 'setup_done'];
     const cols = allowed.filter((c) => body[c] !== undefined);
     if (body.gym_time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.gym_time))) throw new HttpError(400, 'Gym time is not valid');
     if (body.total_budget != null && body.total_budget !== '' && !Number.isFinite(Number(body.total_budget))) throw new HttpError(400, 'Budget must be a number');
@@ -332,18 +353,6 @@ async function route(req: Request): Promise<Response> {
     return json(await sql`SELECT * FROM expenses WHERE user_id = ${uid} AND (item ILIKE ${like} OR amount = ${amount})
                           ORDER BY spent_on DESC, id DESC LIMIT 100`);
   }
-  if (p0 === 'export' && m === 'GET') {
-    const month = isMonth(q('month')) ? q('month') : '';
-    const [from, to] = month ? monthRange(month) : ['1900-01-01', '3000-01-01'];
-    const rows = await sql`SELECT to_char(e.spent_on, 'YYYY-MM-DD') AS day, e.item, e.amount, c.name AS category, a.name AS account, e.source
-                           FROM expenses e LEFT JOIN categories c ON c.id = e.category_id LEFT JOIN accounts a ON a.id = e.account_id
-                           WHERE e.user_id = ${uid} AND e.spent_on >= ${from}::date AND e.spent_on < ${to}::date ORDER BY e.spent_on, e.id`;
-    const lines = [['Date', 'Item', 'Amount', 'Category', 'Account', 'Added by'],
-      ...rows.map((r) => [r.day, r.item, r.amount, r.category ?? 'Other', r.account ?? 'Unassigned', r.source])];
-    return new Response('\uFEFF' + lines.map((l) => l.map(csvCell).join(',')).join('\r\n'), {
-      headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="astryx-expenses-${month || 'all'}.csv"` },
-    });
-  }
   if (p0 === 'backup' && m === 'GET') {
     const [profile] = await sql.query(`SELECT ${USER_COLS} FROM users WHERE id = $1`, [uid]);
     const tables = ['accounts', 'categories', 'expenses', 'recurring', 'foods', 'my_foods', 'cars', 'gym_days', 'weights', 'history'];
@@ -361,15 +370,29 @@ async function route(req: Request): Promise<Response> {
     if (!text) throw new HttpError(400, 'Type something first');
     return json(await handleSentence(user, text, 'typed', undefined, started));
   }
+  if (p0 === 'food-estimate' && m === 'POST') {
+    needs('food');
+    const name = String(body.name ?? '').trim().slice(0, 120);
+    if (!name) throw new HttpError(400, 'Type the food first');
+    const qty = Number(body.qty) > 0 ? Number(body.qty) : 1;
+    return json(await estimateFood(user, name, qty, started));
+  }
   if (p0 === 'history' && p1 && p2 === 'undo' && m === 'POST') return json(await undoHistory(user, Number(p1)));
   if (p0 === 'history' && p1 && p2 === 'retry' && m === 'POST') return json(await retryHistory(user, Number(p1), started));
+  if (p0 === 'history' && p1 && p2 === 'answer' && m === 'POST') {
+    const pick = body.pick == null ? null : Number(body.pick);
+    if (pick != null && !Number.isInteger(pick)) throw new HttpError(400, 'Pick one of the choices');
+    return json(await answerHistory(user, Number(p1), Number(body.n), pick));
+  }
   if (p0 === 'gym' && p1 && m === 'PUT') {
+    needs('gym');
     if (!isDay(p1) || p1 > istToday()) throw new HttpError(400, 'That date is not valid');
     await sql`INSERT INTO gym_days (user_id, day, went) VALUES (${uid}, ${p1}, ${!!body.went})
               ON CONFLICT (user_id, day) DO UPDATE SET went = ${!!body.went}`;
     return json({ ok: true });
   }
   if (p0 === 'weight' && p1) {
+    needs('gym');
     if (!isDay(p1) || p1 > istToday()) throw new HttpError(400, 'That date is not valid');
     if (m === 'PUT') {
       const kg = Number(body.kg);
@@ -436,19 +459,41 @@ async function route(req: Request): Promise<Response> {
       return json({ ok: true });
     }
   }
+  if (p0 === 'photo-search' && m === 'GET') {
+    needs('diecast');
+    const name = q('name').trim().slice(0, 120);
+    if (!name) throw new HttpError(400, 'Type the model name first');
+    const year = Number(q('year'));
+    const r = await findPhotos({ name, brand: normBrand(q('brand')), series: q('series').slice(0, 60) || null, year: year >= 1950 && year <= 2100 ? year : null, color: q('color').slice(0, 40) || null })
+      .catch((e) => { console.error('photo search', e?.message ?? e); throw new HttpError(502, 'Could not reach the diecast wiki. Try again, or upload your own photo.'); });
+    return json(r);
+  }
+  if (p0 === 'photo-fetch' && m === 'GET') {
+    needs('diecast');
+    const { data, type } = await fetchPhoto(q('u'));
+    return new Response(data, { headers: { 'content-type': type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, max-age=600' } });
+  }
   if (p0 === 'cars' && p1 && p2 === 'photo') {
+    needs('diecast');
     const [car] = await sql`SELECT id, photo_v FROM cars WHERE id = ${Number(p1)} AND user_id = ${uid}`;
     if (!car) throw new HttpError(404, 'Not found');
     if (m === 'PUT') {
       const buf = Buffer.from(String(body.data ?? ''), 'base64');
       if (buf.length < 100 || buf.length > 1_500_000 || buf[0] !== 0xff || buf[1] !== 0xd8) throw new HttpError(400, 'Photo must be a JPEG under 1.5 MB');
+      if (body.auto === true) {
+        const free = await sql`UPDATE cars SET photo_wanted = FALSE WHERE id = ${car.id} AND photo_wanted AND photo_v IS NULL RETURNING id`;
+        if (!free.length) throw new HttpError(409, 'This car already has a photo');
+      }
       await photos().set(`${uid}/${car.id}`, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer);
-      const [r] = await sql`UPDATE cars SET photo_v = COALESCE(photo_v, 0) + 1 WHERE id = ${car.id} RETURNING id, photo_v`;
+      // auto = picked online without the user looking, so the app asks them to check it.
+      const source = typeof body.source === 'string' && /^https:\/\/[a-z0-9.-]+\.fandom\.com\//.test(body.source) ? body.source.slice(0, 300) : null;
+      const [r] = await sql`UPDATE cars SET photo_v = COALESCE(photo_v, 0) + 1, photo_wanted = FALSE, photo_auto = ${body.auto === true}, photo_source = ${source}
+                            WHERE id = ${car.id} RETURNING id, photo_v`;
       return json({ photo_url: photoUrl(uid, r) });
     }
     if (m === 'DELETE') {
       await photos().delete(`${uid}/${car.id}`);
-      await sql`UPDATE cars SET photo_v = NULL WHERE id = ${car.id}`;
+      await sql`UPDATE cars SET photo_v = NULL, photo_wanted = FALSE, photo_auto = FALSE, photo_source = NULL WHERE id = ${car.id}`;
       return json({ ok: true });
     }
   }
@@ -457,9 +502,11 @@ async function route(req: Request): Promise<Response> {
   if (Object.hasOwn(TABLES, p0) && !p2) {
     const table = p0;
     const id = Number(p1);
+    if (TABLE_SECTION[table]) needs(TABLE_SECTION[table]);
     if (m === 'POST' && !p1) {
       const { cols, vals } = pick(table, body);
       await checkRow(user, table, cols, vals, true);
+      if (table === 'recurring') checkBill({ add_expense: true, ...Object.fromEntries(cols.map((c, i) => [c, vals[i]])) });
       const extra: [string, unknown][] = [];
       if (table === 'categories') extra.push(['is_custom', true]);
       if (table === 'expenses' && vals[cols.indexOf('spent_on')] == null) extra.push(['spent_on', istToday()]);
@@ -478,11 +525,18 @@ async function route(req: Request): Promise<Response> {
     if (m === 'PATCH' && id) {
       const { cols, vals } = pick(table, body);
       await checkRow(user, table, cols, vals, false);
+      const [old] = table === 'recurring' ? await sql`SELECT * FROM recurring WHERE id = ${id} AND user_id = ${uid}` : [];
+      const next = old && { ...old, ...Object.fromEntries(cols.map((c, i) => [c, vals[i]])) };
+      if (next) checkBill(next);
       if (cols.length) {
         const sets = cols.map((c, i) => `${c} = $${i + 3}`).join(', ');
         await sql.query(`UPDATE ${table} SET ${sets} WHERE id = $1 AND user_id = $2`, [id, uid, ...vals]);
       }
       if (table === 'cars') await syncCarExpense(user, id);
+      // A bill switched back on starts from its next day, so missed months are not added all at once.
+      if (next && next.active && next.add_expense && !(old.active && old.add_expense)) {
+        await sql`UPDATE recurring SET last_month = ${billStartMonth(Number(next.day), istToday())} WHERE id = ${id}`;
+      }
       return json({ ok: true });
     }
     if (m === 'DELETE' && id) {
@@ -508,9 +562,21 @@ async function route(req: Request): Promise<Response> {
     requireAdmin(user);
     const limits = await getLimits();
     if (m === 'GET' && !p1) {
-      const users = await sql`SELECT u.id, u.username, u.is_admin, u.paused, u.daily_limit, COALESCE(a.calls, 0)::int AS calls,
-                                     (u.locked_until IS NOT NULL AND u.locked_until > now()) AS locked
-                              FROM users u LEFT JOIN ai_usage a ON a.user_id = u.id AND a.day = ${quotaDay()} ORDER BY u.id`;
+      const day = quotaDay(), from = istToday().slice(0, 7) + '-01';
+      // Usage per person: AI calls, entries, what they added this month, and when they last used the app.
+      const users = await sql`SELECT u.id, u.username, u.is_admin, u.paused, u.daily_limit, u.sections, u.last_seen,
+                                     COALESCE(a.calls, 0)::int AS calls, COALESCE(a.backup, 0)::int AS one_ai,
+                                     (u.locked_until IS NOT NULL AND u.locked_until > now()) AS locked,
+                                     (SELECT COALESCE(SUM(x.calls), 0)::int FROM ai_usage x WHERE x.user_id = u.id AND x.day > ${day}::date - 7) AS calls7,
+                                     (SELECT COALESCE(SUM(x.calls), 0)::int FROM ai_usage x WHERE x.user_id = u.id AND x.day > ${day}::date - 30) AS calls30,
+                                     (SELECT COUNT(*)::int FROM history h WHERE h.user_id = u.id AND h.created_at > now() - interval '7 days') AS entries7,
+                                     (SELECT MAX(h.created_at) FROM history h WHERE h.user_id = u.id) AS last_entry,
+                                     (SELECT COUNT(*)::int FROM expenses e WHERE e.user_id = u.id AND e.spent_on >= ${from}::date) AS m_expenses,
+                                     (SELECT COUNT(*)::int FROM foods f WHERE f.user_id = u.id AND f.eaten_on >= ${from}::date) AS m_foods,
+                                     (SELECT COUNT(*)::int FROM cars c WHERE c.user_id = u.id AND NOT c.wanted
+                                        AND (c.created_at AT TIME ZONE 'Asia/Kolkata')::date >= ${from}::date) AS m_cars,
+                                     (SELECT COUNT(*)::int FROM gym_days g WHERE g.user_id = u.id AND g.went AND g.day >= ${from}::date) AS m_gym
+                              FROM users u LEFT JOIN ai_usage a ON a.user_id = u.id AND a.day = ${day} ORDER BY u.id`;
       const total = users.reduce((s, u) => s + Number(u.calls), 0);
       const [b] = await sql`SELECT COALESCE(SUM(backup),0)::int AS n FROM ai_usage WHERE day = ${quotaDay()}`;
       return json({
@@ -520,10 +586,11 @@ async function route(req: Request): Promise<Response> {
     }
     if (p1 === 'limits' && m === 'PATCH') {
       const next = { ...limits };
-      for (const k of ['perUserDaily', 'totalDaily', 'perMinute', 'maxUsers'] as const) {
+      for (const k of ['perUserDaily', 'totalDaily', 'perMinute', 'maxUsers', 'gymMinutes'] as const) {
         if (body[k] != null && body[k] !== '') {
           const v = Math.floor(Number(body[k]));
           if (!(v >= 1)) throw new HttpError(400, 'Each limit must be 1 or more');
+          if (k === 'gymMinutes' && !(v >= 5 && v <= 240)) throw new HttpError(400, 'Gym minimum stay must be 5 to 240 minutes');
           next[k] = v;
         }
       }
@@ -539,7 +606,7 @@ async function route(req: Request): Promise<Response> {
     if (p1 === 'users' && !p2 && m === 'POST') {
       const [c] = await sql`SELECT COUNT(*)::int AS n FROM users`;
       if (c.n >= limits.maxUsers) throw new HttpError(400, `Max users (${limits.maxUsers}) reached`);
-      await createUser(String(body.username ?? ''), String(body.pin ?? ''), false);
+      await createUser(String(body.username ?? ''), String(body.pin ?? ''), false, body.sections === undefined ? SECTIONS : readSections(body.sections));
       return json({ ok: true });
     }
     if (p1 === 'users' && p2) {
@@ -555,6 +622,7 @@ async function route(req: Request): Promise<Response> {
         if (body.paused !== undefined && target !== uid) await sql`UPDATE users SET paused = ${!!body.paused} WHERE id = ${target}`;
         if (body.is_admin !== undefined && target !== uid) await sql`UPDATE users SET is_admin = ${!!body.is_admin} WHERE id = ${target}`;
         if (body.unlock) await sql`UPDATE users SET failed_pins = 0, locked_until = NULL WHERE id = ${target}`;
+        if (body.sections !== undefined) await sql`UPDATE users SET sections = ${readSections(body.sections)} WHERE id = ${target}`;
         if (body.pin !== undefined) {
           if (!PIN.test(String(body.pin))) throw new HttpError(400, 'PIN must be 4 digits');
           await sql`UPDATE users SET pin_hash = ${await bcrypt.hash(String(body.pin), 10)}, session_v = session_v + 1,

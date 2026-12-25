@@ -70,6 +70,7 @@ const P: Record<string, string> = {
   car: 'M3 15l2-5h9l3 3h3v2M5 16a2 2 0 1 0 4 0 2 2 0 1 0-4 0M15 16a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
   clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3 2',
   gear: 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6',
+  bell: 'M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0',
   star: 'M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z',
   chart: 'M4 20V11M10 20V5M16 20v-6M2 20h20',
   plus: 'M12 5v14M5 12h14',
@@ -89,10 +90,9 @@ export function Icon({ name, size = 22 }: { name: keyof typeof P | string; size?
 
 export function Logo({ size = 60 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
-      <circle cx="30" cy="34" r="16" fill="#8F7BFF" />
-      <path d="M8 40c-6 6 2 9 22 3s30-16 26-20c-2-2-8-1-15 1" stroke="#38D9C0" strokeWidth="3" strokeLinecap="round" />
-      <path d="M52 8l1.6 4 4 1.6-4 1.6-1.6 4-1.6-4-4-1.6 4-1.6z" fill="#EDEEF7" />
+    <svg width={size} height={size} viewBox="262 262 500 500" aria-hidden="true">
+      <path d="M282 748 477 277h70l195 471h-92L512 405 374 748z" fill="#F5F2EB" />
+      <path d="M462 593h99l20 51H442z" fill="#C6A16A" />
     </svg>
   );
 }

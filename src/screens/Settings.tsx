@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { startRegistration } from '@simplewebauthn/browser';
 import { api, clockIST, download, session, todayIST } from '../api';
+import { SECTION_LABELS } from './Admin';
 import { useApp } from '../App';
 import { Icon, Sheet } from '../ui';
 
@@ -101,7 +102,7 @@ export default function Settings({ onLogout }: { onLogout: () => void }) {
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <b>Reminders</b>
-        <div className="s13 dim">A notification 1 hour after your gym time if you haven't answered, and at 9 PM if expenses need an account or an amount.</div>
+        <div className="s13 dim">A notification at 9 AM on the day a bill is due, 1 hour after your gym time if you haven't answered, and at 9 PM if expenses need an account or an amount.</div>
         {!me.pushKey ? (
           <div className="s13 dim">{me.user.is_admin ? 'Not set up yet: add the VAPID keys in Netlify (see README).' : 'Not set up yet. Ask the admin.'}</div>
         ) : !canPush ? (
@@ -118,12 +119,11 @@ export default function Settings({ onLogout }: { onLogout: () => void }) {
         <b>Your data</b>
         <div className="s13 dim">Keep a copy on your phone. The backup has everything except photos.</div>
         <button className="ghost" onClick={() => download('backup', `astryx-backup-${todayIST()}.json`)}>Download all my data</button>
-        <button className="ghost" onClick={() => download('export', 'astryx-expenses-all.csv')}>Download all expenses (CSV)</button>
       </div>
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <b>Sections, accounts, goals and gym days</b>
-        <div className="s13 dim">Run the setup again to change what you track, your bank accounts and cards, goals or gym time.</div>
+        <b>Accounts, goals and gym days</b>
+        <div className="s13 dim">Run the setup again to change your bank accounts and cards, goals or gym time. You have: {me.user.sections.map((s) => SECTION_LABELS[s] ?? s).join(', ')}. The admin turns sections on or off.</div>
         <button className="ghost" onClick={redoSetup}>Change setup</button>
       </div>
 
@@ -149,7 +149,7 @@ function GymCheckIn() {
   return (
     <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <b>Gym check-in by location</b>
-      <div className="s13 dim">Your iPhone marks the gym by itself when you stay 20 min or more. No voice, no tapping.</div>
+      <div className="s13 dim">Your iPhone marks the gym by itself when you stay {me.gymMinutes} min or more. No voice, no tapping.</div>
       {me.gymArrivedAt && <div className="s13" style={{ color: 'var(--orange)' }}>At the gym since {clockIST(me.gymArrivedAt)}</div>}
       {open ? (
         <>

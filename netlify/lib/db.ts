@@ -8,7 +8,10 @@ export const sql = neon();
 let ready: Promise<void> | null = null;
 
 // To change a table later, add an ALTER TABLE ... ADD COLUMN IF NOT EXISTS line and raise this number.
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
+const SECTIONS_DEFAULT = `ARRAY['expenses','bills','food','gym','diecast']`;
+// Statements guarded by this run only once, even when a later version runs the whole list again.
+const ONCE_V4 = `NOT EXISTS (SELECT 1 FROM settings WHERE key = 'moved_v4')`;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -20,7 +23,7 @@ const SCHEMA = [
     daily_limit INT,
     voice_key_hash TEXT,
     setup_done BOOLEAN NOT NULL DEFAULT FALSE,
-    sections TEXT[] NOT NULL DEFAULT ARRAY['expenses','food','gym','hotwheels'],
+    sections TEXT[] NOT NULL DEFAULT ${SECTIONS_DEFAULT},
     goals JSONB NOT NULL DEFAULT '{"protein":120,"calories":2200,"carbs":250,"fat":70}',
     gym_days INT[] NOT NULL DEFAULT ARRAY[1,2,3,5,6],
     gym_time TEXT NOT NULL DEFAULT '18:30',
@@ -177,7 +180,43 @@ const SCHEMA = [
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS gym_arrived_at TIMESTAMPTZ`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS gym_link_v INT NOT NULL DEFAULT 1`,
   `ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS backup INT NOT NULL DEFAULT 0`,
+  // version 4: diecast brands, sections set by the admin, bill reminders
+  `ALTER TABLE cars ADD COLUMN IF NOT EXISTS brand TEXT`,
+  `ALTER TABLE cars ADD COLUMN IF NOT EXISTS to_expense BOOLEAN NOT NULL DEFAULT FALSE`,
+  `UPDATE cars SET to_expense = TRUE WHERE expense_id IS NOT NULL`,
+  `UPDATE cars SET brand = 'Hot Wheels' WHERE brand IS NULL AND ${ONCE_V4}`,
+  `UPDATE cars SET series = CASE kind WHEN 'mainline' THEN 'Mainline' WHEN 'premium' THEN 'Premium' ELSE 'Treasure Hunt' END
+     WHERE series IS NULL AND kind IN ('mainline', 'premium', 'treasure_hunt') AND ${ONCE_V4}`,
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS remind BOOLEAN NOT NULL DEFAULT TRUE`,
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS add_expense BOOLEAN NOT NULL DEFAULT TRUE`,
+  `ALTER TABLE recurring ALTER COLUMN amount DROP NOT NULL`,
+  `ALTER TABLE users ALTER COLUMN sections SET DEFAULT ${SECTIONS_DEFAULT}`,
+  `UPDATE users SET sections = array_replace(sections, 'hotwheels', 'diecast')`,
+  // Bills used to sit inside Money, so whoever had Money keeps them.
+  `UPDATE users SET sections = sections || ARRAY['bills'] WHERE 'expenses' = ANY(sections) AND NOT ('bills' = ANY(sections)) AND ${ONCE_V4}`,
+  `UPDATE categories c SET name = 'Diecast' WHERE c.name = 'Hot Wheels' AND NOT c.is_custom AND ${ONCE_V4}
+     AND NOT EXISTS (SELECT 1 FROM categories d WHERE d.user_id = c.user_id AND d.name = 'Diecast')`,
+  // Two-AI check: questions the AIs could not settle, and what each AI said
+  `ALTER TABLE history ADD COLUMN IF NOT EXISTS pending JSONB NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE history ADD COLUMN IF NOT EXISTS checks JSONB`,
+  // Photos found online: wanted = look one up, auto = picked without the user, source = the page it came from
+  `ALTER TABLE cars ADD COLUMN IF NOT EXISTS photo_wanted BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE cars ADD COLUMN IF NOT EXISTS photo_auto BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE cars ADD COLUMN IF NOT EXISTS photo_source TEXT`,
+  // Entries being read right now, so two copies sent at once are not both saved; and when a Retry started
+  `CREATE TABLE IF NOT EXISTS recent_entries (
+    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, key)
+  )`,
+  `ALTER TABLE history ADD COLUMN IF NOT EXISTS tried_at TIMESTAMPTZ`,
+  // When each person last opened the app, for the admin's usage view
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen TIMESTAMPTZ`,
+  `INSERT INTO settings (key, value) VALUES ('moved_v4', 'true') ON CONFLICT (key) DO NOTHING`,
 ];
+
+export const SECTIONS = ['expenses', 'bills', 'food', 'gym', 'diecast'];
 
 export function ensureSchema(): Promise<void> {
   if (!ready) {
@@ -198,9 +237,10 @@ export function ensureSchema(): Promise<void> {
   return ready;
 }
 
-export type Limits = { perUserDaily: number; totalDaily: number; perMinute: number; maxUsers: number };
+export type Limits = { perUserDaily: number; totalDaily: number; perMinute: number; maxUsers: number; gymMinutes: number };
 
-export const DEFAULT_LIMITS: Limits = { perUserDaily: 50, totalDaily: 450, perMinute: 12, maxUsers: 10 };
+// gymMinutes: the shortest stay that counts as a gym day.
+export const DEFAULT_LIMITS: Limits = { perUserDaily: 50, totalDaily: 450, perMinute: 12, maxUsers: 10, gymMinutes: 20 };
 
 export async function getLimits(): Promise<Limits> {
   const rows = await sql`SELECT value FROM settings WHERE key = 'limits'`;
@@ -224,7 +264,7 @@ export const DEFAULT_CATEGORIES: [string, string][] = [
   ['Shopping', '#38D9C0'],
   ['Electronics', '#7FD3FF'],
   ['Health', '#FF7AA8'],
-  ['Hot Wheels', '#FF9F5A'],
+  ['Diecast', '#FF9F5A'],
   ['Other', '#6B7090'],
 ];
 

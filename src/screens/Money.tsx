@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react';
-import { addMonths, api, dayOf, download, monthName, rupee, sum, todayIST } from '../api';
+import { addMonths, api, dayOf, monthName, rupee, sum, todayIST } from '../api';
 import { useApp } from '../App';
 import { Bar, Fab, Icon, Sheet } from '../ui';
 
 const COLORS = ['#8F7BFF', '#38D9C0', '#FF9F5A', '#5B8CFF', '#FF7AA8', '#E5C850', '#7FD3FF', '#6B7090'];
-const ord = (n: number) => n + (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th');
-const daysIn = (month: string) => { const [y, m] = month.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
+export const ord = (n: number) => n + (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th');
+export const daysIn = (month: string) => { const [y, m] = month.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
 
 export default function Money() {
   const { data, me, month, setMonth, toast } = useApp();
   const [filter, setFilter] = useState<'all' | 'review' | 'unassigned'>('all');
   const [edit, setEdit] = useState<any | null>(null);
-  const [sub, setSub] = useState<'' | 'cats' | 'bills'>('');
+  const [sub, setSub] = useState<'' | 'cats'>('');
   const [q, setQ] = useState('');
   const [found, setFound] = useState<any[] | null>(null);
   const [ver, setVer] = useState(0);
@@ -24,7 +24,6 @@ export default function Money() {
   }, [q, ver, toast]);
 
   if (sub === 'cats') return <Categories onBack={() => setSub('')} />;
-  if (sub === 'bills') return <Bills onBack={() => setSub('')} />;
 
   const otherId = data.categories.find((c) => c.name === 'Other')?.id;
   const inCat = (e: any, id: number) => (e.category_id ?? otherId) === id;
@@ -51,10 +50,7 @@ export default function Money() {
     <div className="page">
       <div className="between">
         <h1>Money</h1>
-        <div className="row" style={{ gap: 4 }}>
-          <button className="link" onClick={() => setSub('bills')}>Bills</button>
-          <button className="link" onClick={() => setSub('cats')}>Categories</button>
-        </div>
+        <button className="link" onClick={() => setSub('cats')}>Categories</button>
       </div>
 
       <input placeholder="Search all expenses (item or amount)" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -104,9 +100,6 @@ export default function Money() {
             <button className="chip" onClick={() => setEdit({ spent_on: isCurrent ? todayIST() : `${month}-01` })}>+ Add</button>
           </div>
           <ExpenseList rows={rows} onPick={setEdit} />
-          {data.expenses.length > 0 && (
-            <button className="link" onClick={() => download(`export?month=${month}`, `astryx-expenses-${month}.csv`)}>Download {monthName(month)} as CSV (Excel)</button>
-          )}
         </>
       )}
       {edit && <EditExpense row={edit} onClose={() => { setEdit(null); setVer((v) => v + 1); }} />}
@@ -135,7 +128,7 @@ function ExpenseList({ rows, onPick, longDate }: { rows: any[]; onPick: (e: any)
   );
 }
 
-function CategorySelect({ value, onChange }: { value: any; onChange: (v: any) => void }) {
+export function CategorySelect({ value, onChange }: { value: any; onChange: (v: any) => void }) {
   const { data } = useApp();
   const [adding, setAdding] = useState(false);
   return (
@@ -148,7 +141,7 @@ function CategorySelect({ value, onChange }: { value: any; onChange: (v: any) =>
   );
 }
 
-function AccountSelect({ value, onChange }: { value: any; onChange: (v: any) => void }) {
+export function AccountSelect({ value, onChange }: { value: any; onChange: (v: any) => void }) {
   const { data } = useApp();
   const [adding, setAdding] = useState(false);
   return (
@@ -214,79 +207,6 @@ export function EditExpense({ row, onClose }: { row: any; onClose: () => void })
       {row.source === 'bill' && <div className="small dim">Added by a monthly bill. Changing it here changes only this month.</div>}
       <button onClick={save} disabled={!f.item.trim()}>Save</button>
       {row.id && <button className="link" style={{ color: 'var(--bad)' }} onClick={del}>Delete</button>}
-    </Sheet>
-  );
-}
-
-function Bills({ onBack }: { onBack: () => void }) {
-  const { data } = useApp();
-  const [edit, setEdit] = useState<any | null>(null);
-  const catOf = (id: number) => data.categories.find((c) => c.id === id)?.name ?? 'Other';
-  const accOf = (id: number) => data.accounts.find((a) => a.id === id)?.name ?? 'Unassigned';
-  const active = data.recurring.filter((b) => b.active);
-  return (
-    <div className="page">
-      <div className="row"><button className="link" aria-label="Back" onClick={onBack}><Icon name="back" /></button><h1>Monthly bills</h1></div>
-      <div className="s13 dim">Rent, subscriptions, EMIs. Each one is added to your expenses by itself on its day every month. No AI calls are used.</div>
-      {active.length > 0 && <div className="card between"><span className="s13 dim">Every month</span><b className="num" style={{ fontSize: 22 }}>{rupee(sum(active, 'amount'))}</b></div>}
-      <div className="card list" style={{ padding: '2px 14px' }}>
-        {data.recurring.map((b) => (
-          <button key={b.id} className="it" style={{ opacity: b.active ? 1 : 0.5 }} onClick={() => setEdit(b)}>
-            <div className="grow"><div style={{ fontWeight: 600 }}>{b.item}{b.active ? '' : ' · paused'}</div>
-              <div className="small dim">Every {ord(b.day)} · {catOf(b.category_id)} · {accOf(b.account_id)}</div></div>
-            <b>{rupee(b.amount)}</b>
-          </button>
-        ))}
-        {!data.recurring.length && <div className="dim s13" style={{ padding: 16, textAlign: 'center' }}>No bills yet</div>}
-      </div>
-      <button className="ghost" onClick={() => setEdit({ day: 1, active: true })}>+ Add bill</button>
-      {edit && <EditBill row={edit} onClose={() => setEdit(null)} />}
-    </div>
-  );
-}
-
-function EditBill({ row, onClose }: { row: any; onClose: () => void }) {
-  const { data, reload, toast } = useApp();
-  const billsId = data.categories.find((c) => c.name === 'Bills')?.id ?? '';
-  const [f, setF] = useState({
-    item: row.item ?? '', amount: row.amount ?? '', day: Number(row.day ?? 1),
-    category_id: row.category_id ?? billsId, account_id: row.account_id ?? '', active: row.active !== false,
-  });
-  const set = (k: string, v: any) => setF({ ...f, [k]: v });
-  const today = todayIST();
-  const cur = today.slice(0, 7);
-  const passed = Number(today.slice(8)) >= Math.min(f.day, daysIn(cur));
-  const firstMonth = passed ? addMonths(cur, 1) : cur;
-  const first = `${Math.min(f.day, daysIn(firstMonth))} ${monthName(firstMonth, false)}`;
-  async function save() {
-    const body = { ...f, amount: Number(f.amount), category_id: f.category_id || null, account_id: f.account_id || null };
-    try {
-      await api(row.id ? `recurring/${row.id}` : 'recurring', row.id ? 'PATCH' : 'POST', body);
-      onClose(); await reload();
-    } catch (e: any) { toast(e.message); }
-  }
-  async function del() { await api(`recurring/${row.id}`, 'DELETE'); onClose(); await reload(); }
-  return (
-    <Sheet onClose={onClose}>
-      <h2>{row.id ? 'Edit bill' : 'New monthly bill'}</h2>
-      <label>Name<input value={f.item} placeholder="e.g. Rent" onChange={(e) => set('item', e.target.value)} /></label>
-      <div className="grid2">
-        <label>Amount (₹)<input inputMode="decimal" value={f.amount} onChange={(e) => set('amount', e.target.value.replace(/[^\d.]/g, ''))} /></label>
-        <label>Day of month<select value={f.day} onChange={(e) => set('day', Number(e.target.value))}>
-          {[...Array(31)].map((_, i) => <option key={i + 1} value={i + 1}>{ord(i + 1)}</option>)}</select></label>
-      </div>
-      <CategorySelect value={f.category_id} onChange={(v) => set('category_id', v)} />
-      <AccountSelect value={f.account_id} onChange={(v) => set('account_id', v)} />
-      <div className="chips">
-        <button className={'chip' + (f.active ? ' on' : '')} onClick={() => set('active', true)}>On</button>
-        <button className={'chip' + (!f.active ? ' on' : '')} onClick={() => set('active', false)}>Paused</button>
-      </div>
-      <div className="small dim">
-        {row.id ? (row.last_month ? `Last added for ${monthName(row.last_month)}.` : '') : `First added on ${first}.`}
-        {f.day > 28 ? ' In shorter months it is added on the last day.' : ''}
-      </div>
-      <button onClick={save} disabled={!f.item.trim() || !(Number(f.amount) > 0)}>Save</button>
-      {row.id && <button className="link" style={{ color: 'var(--bad)' }} onClick={del}>Delete bill (expenses already added stay)</button>}
     </Sheet>
   );
 }

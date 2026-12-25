@@ -84,12 +84,6 @@ export function carScore(query: string, name: string) {
   return words.filter((w) => n.includes(w)).length / words.length;
 }
 
-export const csvCell = (v: unknown) => {
-  const s = v == null ? '' : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
-
-export const GYM_MIN_STAY = 20;
 // A longer gap means an arrive or leave was missed, so it is not counted.
 export const GYM_MAX_STAY = 300;
 // How long the app waits for Leave before it asks "Did you go?" anyway (a Leave can be missed).

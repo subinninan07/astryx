@@ -69,9 +69,9 @@ export default function Summary() {
               )}
             </div>
           )}
-          {has('hotwheels') && (
+          {has('diecast') && (
             <div className="card between">
-              <span><span className="s13 dim" style={{ display: 'block' }}>Hot Wheels</span>{s.cars.added} car{s.cars.added === 1 ? '' : 's'} added</span>
+              <span><span className="s13 dim" style={{ display: 'block' }}>Diecast</span>{s.cars.added} added{s.cars.spent ? ' · in expenses' : ''}</span>
               <b>{rupee(s.cars.spent)}</b>
             </div>
           )}

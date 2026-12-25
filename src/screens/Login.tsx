@@ -53,7 +53,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
   return (
     <div className="page" style={{ paddingTop: 'calc(env(safe-area-inset-top) + 70px)', gap: 18 }}>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-        <div style={{ width: 88, height: 88, borderRadius: 24, background: 'var(--card)', border: '1px solid var(--line2)', display: 'grid', placeItems: 'center' }}><Logo /></div>
+        <div style={{ width: 88, height: 88, borderRadius: 24, background: '#17181A', border: '1px solid var(--line2)', display: 'grid', placeItems: 'center' }}><Logo size={58} /></div>
         <h1 style={{ fontSize: 36 }}>Astryx</h1>
         <div className="dim">Every rupee, every bite, every diecast.</div>
       </div>

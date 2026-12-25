@@ -125,6 +125,9 @@ export function EditFood({ row, day, onClose, onSaved }: { row: any; day: string
   // Values for a quantity of 1, so changing the quantity changes the nutrients too.
   const perOne = (v: any) => Object.fromEntries(NUT.map((k) => [k, v[k] === '' ? null : Number(v[k]) / (Number(v.qty) || 1)]));
   const [unit, setUnit] = useState<Record<string, number | null>>(() => perOne(f));
+  const [asking, setAsking] = useState(false);
+  const [bone, setBone] = useState<string | null>(null);
+  const empty = NUT.every((k) => f[k] === '');
 
   const setQty = (v: string) => {
     const q = Number(v);
@@ -144,8 +147,22 @@ export function EditFood({ row, day, onClose, onSaved }: { row: any; day: string
     setUnit(Object.fromEntries(NUT.map((k) => [k, Number(m[k])])));
   };
 
+  // The AI fills the nutrients for what was typed; the user can still change them.
+  async function askAI() {
+    setAsking(true);
+    try {
+      const r = await api<Record<string, any>>('food-estimate', 'POST', { name: f.name.trim(), qty: Number(f.qty) || 1 });
+      const next = { ...f, ...Object.fromEntries(NUT.map((k) => [k, String(r[k] ?? 0)])) };
+      setF(next);
+      setUnit(perOne(next));
+      setBone([r.bone, r.note].filter(Boolean).join(' ') || null);
+      return next;
+    } catch (e: any) { toast(e.message); return null; } finally { setAsking(false); }
+  }
   async function save() {
-    const body = { ...f, qty: Number(f.qty) || 1, ...(row.id ? {} : { eaten_on: day }), ...Object.fromEntries(NUT.map((k) => [k, Number(f[k]) || 0])) };
+    const v = empty ? await askAI() : f;
+    if (!v) return;
+    const body = { ...v, qty: Number(v.qty) || 1, ...(row.id ? {} : { eaten_on: day }), ...Object.fromEntries(NUT.map((k) => [k, Number(v[k]) || 0])) };
     try { await api(row.id ? `foods/${row.id}` : 'foods', row.id ? 'PATCH' : 'POST', body); onClose(); await onSaved(); } catch (e: any) { toast(e.message); }
   }
   async function del() { await api(`foods/${row.id}`, 'DELETE'); onClose(); await onSaved(); }
@@ -161,9 +178,11 @@ export function EditFood({ row, day, onClose, onSaved }: { row: any; day: string
         <label>Quantity<input inputMode="decimal" value={f.qty} onChange={(e) => setQty(e.target.value.replace(/[^\d.]/g, ''))} /></label>
         <label>Meal<select value={f.meal} onChange={(e) => setF({ ...f, meal: e.target.value })}>{MEALS.map((m) => <option key={m}>{m}</option>)}</select></label>
       </div>
-      <div className="grid2">{NUT.map((k) => <label key={k}>{k} {k === 'calories' ? '(kcal)' : '(g)'}<input inputMode="decimal" value={f[k]} onChange={(e) => setNut(k, e.target.value.replace(/[^\d.]/g, ''))} /></label>)}</div>
-      <div className="small dim">Values are totals for this quantity. Change the quantity and they change with it.</div>
-      <button onClick={save} disabled={!f.name.trim()}>Save</button>
+      <button className="ghost" onClick={askAI} disabled={!f.name.trim() || asking}>{asking ? 'Asking the AI…' : empty ? 'Fill nutrition with AI' : 'Ask the AI again'}</button>
+      {bone && <div className="small" style={{ color: 'var(--teal)' }}>{bone}</div>}
+      <div className="grid2">{NUT.map((k) => <label key={k}>{k} {k === 'calories' ? '(kcal)' : '(g)'}<input inputMode="decimal" value={f[k]} placeholder="AI fills" onChange={(e) => setNut(k, e.target.value.replace(/[^\d.]/g, ''))} /></label>)}</div>
+      <div className="small dim">Type the food and amount, e.g. "200 g beef ribs" or "2 roti". Leave the numbers empty and the AI fills them when you save (1 AI call). You can change them. Values are totals for this quantity.</div>
+      <button onClick={save} disabled={!f.name.trim() || asking}>{asking ? 'Asking the AI…' : 'Save'}</button>
       {row.id && <button className="link" style={{ color: 'var(--bad)' }} onClick={del}>Delete</button>}
     </Sheet>
   );

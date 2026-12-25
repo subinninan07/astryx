@@ -5,13 +5,15 @@ import { Fab, Icon, Sheet } from '../ui';
 import { EditExpense } from './Money';
 import { EditFood } from './Food';
 import { EditCar } from './Cars';
+import { EditBill } from './Bills';
 
-type Kind = 'expense' | 'food' | 'car' | 'wish' | 'gym' | 'weight';
+type Kind = 'expense' | 'bill' | 'food' | 'car' | 'wish' | 'gym' | 'weight';
 const KINDS: { id: Kind; label: string; section: string; icon: string }[] = [
   { id: 'expense', label: 'Expense', section: 'expenses', icon: 'money' },
+  { id: 'bill', label: 'Bill', section: 'bills', icon: 'bell' },
   { id: 'food', label: 'Food', section: 'food', icon: 'food' },
-  { id: 'car', label: 'Hot Wheels car', section: 'hotwheels', icon: 'car' },
-  { id: 'wish', label: 'Wishlist car', section: 'hotwheels', icon: 'star' },
+  { id: 'car', label: 'Diecast', section: 'diecast', icon: 'car' },
+  { id: 'wish', label: 'Diecast wishlist', section: 'diecast', icon: 'star' },
   { id: 'gym', label: 'Gym day', section: 'gym', icon: 'gym' },
   { id: 'weight', label: 'Weight', section: 'gym', icon: 'chart' },
 ];
@@ -19,6 +21,7 @@ const KINDS: { id: Kind; label: string; section: string; icon: string }[] = [
 // The + button on Home and Gym. Everything in the app is entered by hand; voice goes through the iPhone Shortcut.
 export default function AddButton({ only }: { only?: Kind[] }) {
   const { me, reload } = useApp();
+  const hasExp = me.user.sections.includes('expenses');
   const [kind, setKind] = useState<Kind | 'pick' | null>(null);
   const kinds = KINDS.filter((k) => me.user.sections.includes(k.section) && (!only || only.includes(k.id)));
   const close = () => setKind(null);
@@ -36,8 +39,9 @@ export default function AddButton({ only }: { only?: Kind[] }) {
       )}
       {kind === 'expense' && <EditExpense row={{ spent_on: todayIST() }} onClose={close} />}
       {kind === 'food' && <EditFood row={{ meal: guessMeal(), qty: 1 }} day={todayIST()} onClose={close} onSaved={reload} />}
-      {kind === 'car' && <EditCar row={{ kind: 'mainline', got_how: 'bought' }} onClose={close} />}
-      {kind === 'wish' && <EditCar row={{ kind: 'mainline', got_how: 'bought', wanted: true }} onClose={close} />}
+      {kind === 'bill' && <EditBill row={{ day: Number(todayIST().slice(8)), active: true, remind: true, add_expense: hasExp }} onClose={close} />}
+      {kind === 'car' && <EditCar row={{ brand: 'Hot Wheels', got_how: 'bought' }} onClose={close} />}
+      {kind === 'wish' && <EditCar row={{ brand: 'Hot Wheels', got_how: 'bought', wanted: true }} onClose={close} />}
       {kind === 'gym' && <GymDay onClose={close} />}
       {kind === 'weight' && <WeightSheet onClose={close} />}
     </>
