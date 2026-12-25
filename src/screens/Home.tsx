@@ -1,4 +1,5 @@
-import { addMonths, dayOf, monthName, rupee, sum, todayIST } from '../api';
+import { useState } from 'react';
+import { addMonths, dayOf, monthName, nowIST, rupee, sum, todayIST } from '../api';
 import { useApp } from '../App';
 import { Bar, Icon, Ring } from '../ui';
 import AddButton from './Add';
@@ -6,6 +7,14 @@ import { GymAsk } from './Gym';
 import { AskCard, EntryButtons } from './History';
 import { daysUntil, dueText, nextDue } from './Bills';
 
+// The last voice entry closed on Home; a newer entry shows again.
+const CLOSED_LAST = 'astryx_closed_last';
+
+// India time: morning until noon, afternoon until 5 PM, then evening.
+function greeting() {
+  const h = Number(nowIST().slice(0, 2));
+  return h >= 5 && h < 12 ? 'Good morning' : h >= 12 && h < 17 ? 'Good afternoon' : 'Good evening';
+}
 
 export default function Home() {
   const { me, data, go } = useApp();
@@ -20,6 +29,8 @@ export default function Home() {
   const missing = data.expenses.filter((e) => e.amount == null);
   const last = data.history[0];
   const lastIsToday = last && new Date(last.created_at).toDateString() === new Date().toDateString();
+  const [closedLast, setClosedLast] = useState(() => localStorage.getItem(CLOSED_LAST));
+  const closeLast = () => { localStorage.setItem(CLOSED_LAST, String(last.id)); setClosedLast(String(last.id)); };
   const owned = data.cars.filter((c) => !c.wanted);
   const dueSoon = data.recurring.filter((b) => b.active).map((b) => ({ ...b, next: nextDue(Number(b.day), today) }))
     .filter((b) => daysUntil(b.next, today) <= 2).sort((a, b) => a.next.localeCompare(b.next));
@@ -32,7 +43,7 @@ export default function Home() {
       <div className="between">
         <div>
           <div className="s13 dim">{new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' })}</div>
-          <h1>Hi {u.username}</h1>
+          <h1>{greeting()}, {u.username.charAt(0).toUpperCase() + u.username.slice(1)}</h1>
         </div>
         <div className="row" style={{ gap: 6 }}>
           <button className="ghost icon-btn" aria-label="Monthly summary" onClick={() => go('summary')}><Icon name="chart" /></button>
@@ -65,11 +76,12 @@ export default function Home() {
         </div>
       )}
 
-      {lastIsToday && (
+      {lastIsToday && closedLast !== String(last.id) && (
         <div className="card s13" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div className="row" style={{ alignItems: 'flex-start' }}>
             <span style={{ color: 'var(--teal)' }}><Icon name="mic" size={18} /></span>
             <div className="grow"><b>Last:</b> {last.summary}</div>
+            <button className="close-x" aria-label="Close" onClick={closeLast}><Icon name="x" size={16} /></button>
           </div>
           <EntryButtons h={last} />
         </div>
