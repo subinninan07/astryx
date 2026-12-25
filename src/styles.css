@@ -1,5 +1,5 @@
-:root{--bg:#0A0C18;--card:#141729;--card2:#0F1222;--line:#23284A;--line2:#3A4070;--text:#EDEEF7;--dim:#9BA0C0;--accent:#8F7BFF;--accent2:#B3A6FF;--teal:#38D9C0;--orange:#FF9F5A;--warn:#FFC79A;--warnbg:#2A1F14;--warnline:#5A3A1E;--bad:#FF8A96;--dock:max(14px,calc(env(safe-area-inset-bottom) + 4px))}
-/* --dock: gap under the tab bar, just above the iPhone home bar. */
+:root{--bg:#0A0C18;--card:#141729;--card2:#0F1222;--line:#23284A;--line2:#3A4070;--text:#EDEEF7;--dim:#9BA0C0;--accent:#8F7BFF;--accent2:#B3A6FF;--teal:#38D9C0;--orange:#FF9F5A;--warn:#FFC79A;--warnbg:#2A1F14;--warnline:#5A3A1E;--bad:#FF8A96;--safe:max(14px,calc(env(safe-area-inset-bottom) + 4px));--dock:max(10px,calc(env(safe-area-inset-bottom) - 10px))}
+/* --dock: gap under the tab bar, just above the iPhone home line. --safe: space a sheet keeps clear of the home line. */
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html{background:var(--bg);-webkit-text-size-adjust:100%}
 body{margin:0;color:var(--text);font:15px Inter,system-ui,sans-serif}
@@ -38,7 +38,7 @@ button:disabled{opacity:.5}
 .tabs button.on{color:var(--accent2)}
 .fab{position:fixed;right:18px;bottom:calc(var(--dock) + 72px);width:56px;height:56px;border-radius:50%;padding:0;display:grid;place-items:center;z-index:6;box-shadow:0 6px 20px rgba(0,0,0,.4)}
 .sheet-bg{position:fixed;inset:0;background:rgba(5,6,13,.6);z-index:20;display:flex;align-items:flex-end;justify-content:center}
-.sheet{background:var(--card);border-top:1px solid var(--line2);border-radius:26px 26px 0 0;padding:12px 18px calc(var(--dock) + 8px);width:100%;max-width:520px;max-height:88vh;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:12px}
+.sheet{background:var(--card);border-top:1px solid var(--line2);border-radius:26px 26px 0 0;padding:12px 18px calc(var(--safe) + 8px);width:100%;max-width:520px;max-height:88vh;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:12px}
 /* The top bar stays while the form scrolls under it, so the ✕ never covers a field. */
 .sheet-top{position:sticky;top:0;z-index:2;flex:none;margin:-12px -18px 0;padding:8px 12px 0;background:var(--card);display:flex;justify-content:flex-end;min-height:42px}
 .sheet-top .grab{position:absolute;top:10px;left:50%;margin-left:-20px}
