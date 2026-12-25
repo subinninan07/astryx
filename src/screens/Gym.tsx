@@ -41,10 +41,9 @@ export default function Gym() {
   const [month, setMonth] = useState(cur);
   const plan = me.user.gym_days;
   const went = new Set(data.gym.filter((g) => g.went).map((g) => g.day));
-  const skipped = new Set(data.gym.filter((g) => !g.went).map((g) => g.day));
   const [y, mo] = month.split('-').map(Number);
   const daysIn = new Date(Date.UTC(y, mo, 0)).getUTCDate();
-  const lead = (dow(`${month}-01`) + 6) % 7;
+  const lead = dow(`${month}-01`);
   const key = (d: number) => `${month}-${pad(d)}`;
   // Days before the user joined (or first logged a gym day) are not missed days.
   const joined = todayIST(new Date(me.user.created_at));
@@ -79,22 +78,23 @@ export default function Gym() {
     <div className="page">
       <h1>Gym</h1>
       <GymAsk />
-      <div className="grid4" style={{ gridTemplateColumns: 'repeat(3,minmax(0,1fr))', textAlign: 'center' }}>
+      <div className="grid4" style={{ textAlign: 'center' }}>
         <div className="card"><div className="num" style={{ fontSize: 22, color: 'var(--orange)' }}>{streak}</div><div className="small dim">day streak</div></div>
-        <div className="card"><div className="num" style={{ fontSize: 22 }}>{monthDays}</div><div className="small dim">days in {monthName(month, false)}</div></div>
+        <div className="card"><div className="num" style={{ fontSize: 22 }}>{monthDays}</div><div className="small dim">went in {monthName(month, false)}</div></div>
+        <div className="card"><div className="num" style={{ fontSize: 22 }}>{planned - kept}</div><div className="small dim">skipped</div></div>
         <div className="card"><div className="num" style={{ fontSize: 22 }}>{planned ? Math.round((kept / planned) * 100) : 0}%</div><div className="small dim">of plan</div></div>
       </div>
       <Nav label={monthName(month)} onPrev={() => setMonth(addMonths(month, -1))} onNext={() => setMonth(addMonths(month, 1))} canNext={month < cur} />
       <div className="card">
-        <div className="between" style={{ marginBottom: 10 }}><span className="small dim">Orange = went · grey = skipped</span><span className="small dim">tap a day to change it</span></div>
+        <div className="between" style={{ marginBottom: 10 }}><span className="small dim">Orange = went</span><span className="small dim">tap a day to change it</span></div>
         <div className="cal">
-          {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => <span key={i} className="dim">{d}</span>)}
+          {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => <span key={i} className="dim">{d}</span>)}
           {[...Array(lead)].map((_, i) => <span key={'b' + i} />)}
           {[...Array(daysIn)].map((_, i) => {
             const d = key(i + 1);
-            const bg = went.has(d) ? 'var(--orange)' : skipped.has(d) ? '#3A3F5C' : 'none';
+            // One colour only: orange for a day at the gym; skipped days are counted above, not marked here.
             const color = went.has(d) ? '#0A0C18' : d > today ? '#6B7090' : 'var(--text)';
-            return <button key={d} disabled={d > today} onClick={() => toggle(d)} style={{ background: bg, color, padding: '7px 0', minHeight: 0, borderRadius: 8, font: '500 12px Inter', border: d === today ? '2px solid var(--orange)' : 0, outline: plan.includes(dow(d)) && !went.has(d) && !skipped.has(d) && d < today && d >= start ? '1px dashed #3A3F5C' : 'none' }}>{i + 1}</button>;
+            return <button key={d} disabled={d > today} onClick={() => toggle(d)} style={{ background: went.has(d) ? 'var(--orange)' : 'none', color, padding: '7px 0', minHeight: 0, borderRadius: 8, font: '500 12px Inter', border: 0, outline: 'none' }}>{i + 1}</button>;
           })}
         </div>
       </div>

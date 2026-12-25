@@ -8,7 +8,7 @@ export const sql = neon();
 let ready: Promise<void> | null = null;
 
 // To change a table later, add an ALTER TABLE ... ADD COLUMN IF NOT EXISTS line and raise this number.
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 const SECTIONS_DEFAULT = `ARRAY['expenses','bills','food','gym','diecast']`;
 // Statements guarded by this run only once, even when a later version runs the whole list again.
 const ONCE_V4 = `NOT EXISTS (SELECT 1 FROM settings WHERE key = 'moved_v4')`;
@@ -214,6 +214,8 @@ const SCHEMA = [
   // When each person last opened the app, for the admin's usage view
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen TIMESTAMPTZ`,
   `INSERT INTO settings (key, value) VALUES ('moved_v4', 'true') ON CONFLICT (key) DO NOTHING`,
+  // How much of a food was eaten, in grams (ml for drinks)
+  `ALTER TABLE foods ADD COLUMN IF NOT EXISTS grams NUMERIC`,
 ];
 
 export const SECTIONS = ['expenses', 'bills', 'food', 'gym', 'diecast'];

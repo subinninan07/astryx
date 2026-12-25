@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { addDays, api, dayOf, dow, guessMeal, niceDay, sum, todayIST } from '../api';
 import { useApp } from '../App';
 import { Bar, Fab, Nav, Sheet } from '../ui';
@@ -43,7 +43,7 @@ export default function Food() {
   async function copy(items: any[], label: string) {
     const made: number[] = [];
     for (const f of items) {
-      const r = await api('foods', 'POST', { name: f.name, qty: Number(f.qty), meal: f.meal, eaten_on: day, ...Object.fromEntries(NUT.map((k) => [k, Number(f[k])])) });
+      const r = await api('foods', 'POST', { name: f.name, qty: Number(f.qty), grams: f.grams == null ? null : Number(f.grams), meal: f.meal, eaten_on: day, ...Object.fromEntries(NUT.map((k) => [k, Number(f[k])])) });
       made.push(r.id);
     }
     await changed();
@@ -105,7 +105,7 @@ export default function Food() {
       <div className="card list" style={{ padding: '2px 14px' }}>
         {MEALS.map((meal) => rows.filter((f) => f.meal === meal).map((f) => (
           <button key={f.id} className="it" onClick={() => setEdit(f)}>
-            <div className="grow"><div style={{ fontWeight: 600 }}>{f.name}{Number(f.qty) !== 1 ? ` × ${Number(f.qty)}` : ''}</div>
+            <div className="grow"><div style={{ fontWeight: 600 }}>{f.name}{Number(f.qty) !== 1 ? ` × ${Number(f.qty)}` : ''}{f.grams != null && <span className="dim" style={{ fontWeight: 400 }}> · {Number(f.grams)} g</span>}</div>
               <div className="small dim">{meal} · {Math.round(f.calories)} kcal · {f.from_my_foods ? 'My Foods' : f.source === 'manual' ? 'manual' : 'AI estimate'}</div></div>
             <b style={{ color: 'var(--teal)' }}>{Math.round(f.protein)}g</b>
           </button>
@@ -121,18 +121,33 @@ export default function Food() {
 
 export function EditFood({ row, day, onClose, onSaved }: { row: any; day: string; onClose: () => void; onSaved: () => Promise<void> }) {
   const { data, toast } = useApp();
-  const [f, setF] = useState<any>({ name: row.name ?? '', qty: String(Number(row.qty ?? 1)), meal: row.meal ?? 'snack', ...Object.fromEntries(NUT.map((k) => [k, row[k] == null ? '' : String(Number(row[k]))])) });
+  const [f, setF] = useState<any>({ name: row.name ?? '', qty: String(Number(row.qty ?? 1)), grams: row.grams == null ? '' : String(Number(row.grams)), meal: row.meal ?? 'snack', ...Object.fromEntries(NUT.map((k) => [k, row[k] == null ? '' : String(Number(row[k]))])) });
   // Values for a quantity of 1, so changing the quantity changes the nutrients too.
   const perOne = (v: any) => Object.fromEntries(NUT.map((k) => [k, v[k] === '' ? null : Number(v[k]) / (Number(v.qty) || 1)]));
   const [unit, setUnit] = useState<Record<string, number | null>>(() => perOne(f));
+  const gramsOne = (v: any) => (Number(v.grams) > 0 ? Number(v.grams) / (Number(v.qty) || 1) : null);
+  const [gOne, setGOne] = useState<number | null>(() => gramsOne(f));
+  // Grams typed when the weight was not known only say what the values are for; once the box is left, new grams scale them.
+  const gKnown = useRef(gOne != null);
   const [asking, setAsking] = useState(false);
   const [bone, setBone] = useState<string | null>(null);
   const empty = NUT.every((k) => f[k] === '');
 
+  // Grams and nutrients are kept for a quantity of 1, so clearing a box and typing again still works out right.
+  // A new quantity changes the grams and nutrients with it; new grams change the nutrients.
   const setQty = (v: string) => {
     const q = Number(v);
     if (!(q > 0)) return setF({ ...f, qty: v });
-    setF({ ...f, qty: v, ...Object.fromEntries(NUT.map((k) => [k, unit[k] == null ? f[k] : String(r1(unit[k]! * q))])) });
+    setF({ ...f, qty: v, ...(gOne ? { grams: String(r1(gOne * q)) } : {}), ...Object.fromEntries(NUT.map((k) => [k, unit[k] == null ? f[k] : String(r1(unit[k]! * q))])) });
+  };
+  const setGrams = (v: string) => {
+    const g = Number(v), q = Number(f.qty) || 1;
+    if (!(g > 0)) return setF({ ...f, grams: v });
+    setGOne(g / q);
+    if (!gOne || !gKnown.current) return setF({ ...f, grams: v });
+    const next = Object.fromEntries(NUT.map((k) => [k, unit[k] == null ? null : (unit[k]! * g) / q / gOne]));
+    setUnit(next);
+    setF({ ...f, grams: v, ...Object.fromEntries(NUT.map((k) => [k, next[k] == null ? f[k] : String(r1(next[k]! * q))])) });
   };
   const setNut = (k: string, v: string) => {
     setF({ ...f, [k]: v });
@@ -142,19 +157,24 @@ export function EditFood({ row, day, onClose, onSaved }: { row: any; day: string
     const m = data.myFoods.find((x) => x.id === id);
     if (!m) return;
     const q = Number(f.qty) || 1;
-    const next = { ...f, name: m.name, ...Object.fromEntries(NUT.map((k) => [k, String(r1(Number(m[k]) * q))])) };
+    // A saved food is one serving; its weight is not known.
+    const next = { ...f, name: m.name, grams: '', ...Object.fromEntries(NUT.map((k) => [k, String(r1(Number(m[k]) * q))])) };
     setF(next);
     setUnit(Object.fromEntries(NUT.map((k) => [k, Number(m[k])])));
+    setGOne(null);
+    gKnown.current = false;
   };
 
   // The AI fills the nutrients for what was typed; the user can still change them.
   async function askAI() {
     setAsking(true);
     try {
-      const r = await api<Record<string, any>>('food-estimate', 'POST', { name: f.name.trim(), qty: Number(f.qty) || 1 });
-      const next = { ...f, ...Object.fromEntries(NUT.map((k) => [k, String(r[k] ?? 0)])) };
+      const r = await api<Record<string, any>>('food-estimate', 'POST', { name: f.name.trim(), qty: Number(f.qty) || 1, grams: Number(f.grams) || null });
+      const next = { ...f, ...(r.grams ? { grams: String(r.grams) } : {}), ...Object.fromEntries(NUT.map((k) => [k, String(r[k] ?? 0)])) };
       setF(next);
       setUnit(perOne(next));
+      setGOne(gramsOne(next));
+      gKnown.current = gramsOne(next) != null;
       setBone([r.bone, r.note].filter(Boolean).join(' ') || null);
       return next;
     } catch (e: any) { toast(e.message); return null; } finally { setAsking(false); }
@@ -162,7 +182,7 @@ export function EditFood({ row, day, onClose, onSaved }: { row: any; day: string
   async function save() {
     const v = empty ? await askAI() : f;
     if (!v) return;
-    const body = { ...v, qty: Number(v.qty) || 1, ...(row.id ? {} : { eaten_on: day }), ...Object.fromEntries(NUT.map((k) => [k, Number(v[k]) || 0])) };
+    const body = { ...v, qty: Number(v.qty) || 1, grams: Number(v.grams) > 0 ? Number(v.grams) : null, ...(row.id ? {} : { eaten_on: day }), ...Object.fromEntries(NUT.map((k) => [k, Number(v[k]) || 0])) };
     try { await api(row.id ? `foods/${row.id}` : 'foods', row.id ? 'PATCH' : 'POST', body); onClose(); await onSaved(); } catch (e: any) { toast(e.message); }
   }
   async function del() { await api(`foods/${row.id}`, 'DELETE'); onClose(); await onSaved(); }
@@ -176,12 +196,13 @@ export function EditFood({ row, day, onClose, onSaved }: { row: any; day: string
       <label>Food<input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
       <div className="grid2">
         <label>Quantity<input inputMode="decimal" value={f.qty} onChange={(e) => setQty(e.target.value.replace(/[^\d.]/g, ''))} /></label>
-        <label>Meal<select value={f.meal} onChange={(e) => setF({ ...f, meal: e.target.value })}>{MEALS.map((m) => <option key={m}>{m}</option>)}</select></label>
+        <label>Grams<input inputMode="decimal" value={f.grams} placeholder="AI fills" onChange={(e) => setGrams(e.target.value.replace(/[^\d.]/g, ''))} onBlur={() => { if (gOne) gKnown.current = true; }} /></label>
       </div>
+      <label>Meal<select value={f.meal} onChange={(e) => setF({ ...f, meal: e.target.value })}>{MEALS.map((m) => <option key={m}>{m}</option>)}</select></label>
       <button className="ghost" onClick={askAI} disabled={!f.name.trim() || asking}>{asking ? 'Asking the AI…' : empty ? 'Fill nutrition with AI' : 'Ask the AI again'}</button>
       {bone && <div className="small" style={{ color: 'var(--teal)' }}>{bone}</div>}
       <div className="grid2">{NUT.map((k) => <label key={k}>{k} {k === 'calories' ? '(kcal)' : '(g)'}<input inputMode="decimal" value={f[k]} placeholder="AI fills" onChange={(e) => setNut(k, e.target.value.replace(/[^\d.]/g, ''))} /></label>)}</div>
-      <div className="small dim">Type the food and amount, e.g. "200 g beef ribs" or "2 roti". Leave the numbers empty and the AI fills them when you save (1 AI call). You can change them. Values are totals for this quantity.</div>
+      <div className="small dim">Type the food and amount, e.g. "200 g beef ribs" or "2 roti". Leave the numbers empty and the AI fills them when you save (1 AI call). You can change them. Values are totals for the whole amount: change the grams or quantity and they change with it.</div>
       <button onClick={save} disabled={!f.name.trim() || asking}>{asking ? 'Asking the AI…' : 'Save'}</button>
       {row.id && <button className="link" style={{ color: 'var(--bad)' }} onClick={del}>Delete</button>}
     </Sheet>

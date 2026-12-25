@@ -137,14 +137,16 @@ async function applyAction(env: Env, a: Action): Promise<{ line: string; made: M
       ? Object.fromEntries(NUT.map((k) => [k, Number(mf[k]) * qty]))
       : { calories: a.calories, protein: a.protein_g, carbs: a.carbs_g, fat: a.fat_g, fiber: a.fiber_g, sugar: a.sugar_g };
     const name = mf?.name ?? (a.cooked === 'raw' && !/\b(raw|uncooked)\b/i.test(a.food) ? `${a.food} (raw)` : a.food);
-    const [f] = await sql`INSERT INTO foods (user_id, name, qty, meal, calories, protein, carbs, fat, fiber, sugar, from_my_foods, eaten_on, source)
-                          VALUES (${user.id}, ${name}, ${qty}, ${a.meal ?? 'snack'}, ${r1(v.calories)}, ${r1(v.protein)}, ${r1(v.carbs)},
+    // A saved food is one serving of the user's own numbers, so its weight is not known.
+    const grams = !mf && a.grams && a.grams > 0 ? r1(a.grams) : null;
+    const [f] = await sql`INSERT INTO foods (user_id, name, qty, grams, meal, calories, protein, carbs, fat, fiber, sugar, from_my_foods, eaten_on, source)
+                          VALUES (${user.id}, ${name}, ${qty}, ${grams}, ${a.meal ?? 'snack'}, ${r1(v.calories)}, ${r1(v.protein)}, ${r1(v.carbs)},
                                   ${r1(v.fat)}, ${r1(v.fiber)}, ${r1(v.sugar)}, ${!!mf}, ${day}, ${source}) RETURNING id`;
     made.push({ t: 'foods', id: f.id });
     // AI nutrition is an estimate from food tables, and says so; a saved food is the user's own numbers.
     const bone = mf ? null : bonePct(a.bone_pct);
     const note = mf ? '' : ` (estimate${bone ? `, about ${bone}% bone weight left out` : ''})`;
-    return { line: `${name}${qty !== 1 ? ' × ' + qty : ''}: ${r1(v.protein)}g protein, ${Math.round(Number(v.calories ?? 0))} kcal${note}`, made, kind: 'saved' };
+    return { line: `${name}${qty !== 1 ? ' × ' + qty : ''}${grams ? ` · ${grams} g` : ''}: ${r1(v.protein)}g protein, ${Math.round(Number(v.calories ?? 0))} kcal${note}`, made, kind: 'saved' };
   }
 
   if (a.intent === 'food_repeat') {
@@ -153,8 +155,8 @@ async function applyAction(env: Env, a: Action): Promise<{ line: string; made: M
       ? await sql`SELECT * FROM foods WHERE user_id = ${user.id} AND eaten_on = ${from} AND meal = ${a.meal} ORDER BY id`
       : await sql`SELECT * FROM foods WHERE user_id = ${user.id} AND eaten_on = ${from} ORDER BY id`;
     for (const r of rows) {
-      const [f] = await sql`INSERT INTO foods (user_id, name, qty, meal, calories, protein, carbs, fat, fiber, sugar, from_my_foods, eaten_on, source)
-                            VALUES (${user.id}, ${r.name}, ${r.qty}, ${r.meal}, ${r.calories}, ${r.protein}, ${r.carbs}, ${r.fat}, ${r.fiber}, ${r.sugar},
+      const [f] = await sql`INSERT INTO foods (user_id, name, qty, grams, meal, calories, protein, carbs, fat, fiber, sugar, from_my_foods, eaten_on, source)
+                            VALUES (${user.id}, ${r.name}, ${r.qty}, ${r.grams}, ${r.meal}, ${r.calories}, ${r.protein}, ${r.carbs}, ${r.fat}, ${r.fiber}, ${r.sugar},
                                     ${r.from_my_foods}, ${day}, ${source}) RETURNING id`;
       made.push({ t: 'foods', id: f.id });
     }
@@ -468,8 +470,8 @@ export async function syncCarExpense(user: User, carId: number) {
 }
 
 // For the manual food form: the AI fills in nutrition for what the user typed. Counts as one AI call.
-export async function estimateFood(user: User, name: string, qty: number, started = Date.now()) {
-  const sentence = qty === 1 ? `I ate ${name}` : `I ate ${qty} × ${name}`;
+export async function estimateFood(user: User, name: string, qty: number, started = Date.now(), grams: number | null = null) {
+  const sentence = `I ate ${qty === 1 ? '' : `${qty} × `}${name}${grams ? `, ${grams} g in all` : ''}`;
   const r = await readEntry(user, sentence, { today: istToday(), now: istTime(), categories: ['Other'], accounts: [], myFoods: [] }, started);
   const settled = r.verdict.save.find((c) => c.action.intent === 'food')?.action;
   // When the two AIs could not agree, the form still gets numbers to start from, with a warning; the user can change them.
@@ -479,6 +481,8 @@ export async function estimateFood(user: User, name: string, qty: number, starte
   const both = r.models.gemini === 'ok' && r.models.groq === 'ok';
   return {
     ...Object.fromEntries(NUT.map((k) => [k, r1(k === 'calories' ? a.calories : (a as any)[`${k}_g`])])),
+    // The weight typed is kept; else the AI's, as said or the usual portion.
+    grams: grams ?? (a.grams && a.grams > 0 ? r1(a.grams) : null),
     bone: bone ? `About ${bone}% bone weight left out.` : null,
     note: !settled ? 'The two AIs did not agree on this food. Check the values.'
       : both ? 'Estimate from food tables, checked by two AIs.' : 'Estimate from food tables, checked by one AI only. Check the values.',

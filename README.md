@@ -89,7 +89,7 @@ The Bills tab holds subscriptions, rent and EMIs. Each has its own day of the mo
 
 Brands: Hot Wheels, Matchbox, MINI GT, Tarmac Works, INNO64, Tomica, Kaido House, CCA, Maisto, or any other typed in. Hot Wheels series: Mainline, Treasure Hunt, Super Treasure Hunt, Premium, Silver Series, Collector Edition, Specialty Series, or another typed in. The price of a model counts in the diecast total; it goes into expenses only when **Add to my expenses** is ticked, so a collection from before Astryx does not land in this month.
 
-Photos: **Find photo online** in the diecast form shows real photos from the brand's fan wiki on Fandom (Hot Wheels, Matchbox, MINI GT, Kaido House, Tarmac Works, INNO64, Tomica, Maisto). Nothing is generated. Tap the one that matches yours, or upload your own. CCA and other brands have no wiki, so upload those. Cars added by voice get a photo by themselves, found by the checked model name (not the raw words), and only when a wiki page has exactly that name. Such a photo is marked "found online" until it is changed. Google image search is not used: Google has closed its search API to new users.
+Photos: **Find photo online** in the diecast form shows real photos from the brand's fan wiki on Fandom (Hot Wheels, Matchbox, MINI GT, Kaido House, Tarmac Works, INNO64, Tomica, Maisto). Nothing is generated. The search uses everything given: the brand picks the wiki, and the name, year, colour and series find the page and the version. A photo of the car in its package (card or box) comes first when the wiki has one that matches as well as the loose car. Tap the one that matches yours, or upload your own. CCA and other brands have no wiki, so upload those. Cars added by voice get a photo by themselves, found by the checked model name (not the raw words), and only when a wiki page has exactly that name, or one version on it has every year, colour and series given. Such a photo is marked "found online" until it is changed. Google image search is not used: Google has closed its search API to new users.
 
 ## Limits
 
@@ -101,7 +101,7 @@ Five wrong PINs lock an account for 15 minutes. The admin can unlock it.
 
 ## Privacy
 
-What people say or type (with a voice note, the recording itself) is sent to Google Gemini and to Groq (only if `GROQ_API_KEY` is set) to be understood. Diecast model names are sent to Fandom to find photos. On free tiers they may use it to improve their products. Tell your friends. Each user can download all their data from Settings (backup file).
+What people say or type (with a voice note, the recording itself) is sent to Google Gemini and to Groq (only if `GROQ_API_KEY` is set) to be understood. Diecast model names, years, colours and series are sent to Fandom to find photos. On free tiers they may use it to improve their products. Tell your friends. Each user can download all their data from Settings (backup file).
 
 ## If the admin forgets the PIN
 

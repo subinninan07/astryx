@@ -230,7 +230,7 @@ export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
       {f.wanted && row.id && <button style={{ background: 'var(--teal)' }} onClick={() => setF({ ...f, wanted: false, got_how: 'bought', to_expense: true })}>I got it! Move to collection</button>}
       {photo && <img className="photo" src={photo} alt={f.name} />}
       {row.photo_auto && photo === row.photo_url && (
-        <div className="small" style={{ color: 'var(--orange)' }}>This photo was found online by the model name. Not your car? Find another or upload your own.</div>
+        <div className="small" style={{ color: 'var(--orange)' }}>This photo was found online from the details you gave. Not your car? Find another or upload your own.</div>
       )}
       <div className="row">
         <label className="grow" style={{ flexDirection: 'row' }}>

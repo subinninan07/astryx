@@ -55,7 +55,7 @@ async function createUser(username: string, pin: string, isAdmin: boolean, secti
 // Columns a user may write, per table.
 const TABLES: Record<string, string[]> = {
   expenses: ['item', 'amount', 'category_id', 'account_id', 'spent_on', 'skip_account'],
-  foods: ['name', 'qty', 'meal', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar', 'eaten_on'],
+  foods: ['name', 'qty', 'grams', 'meal', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar', 'eaten_on'],
   my_foods: ['name', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar'],
   cars: ['name', 'brand', 'series', 'year', 'color', 'got_how', 'gift_from', 'price', 'wanted', 'to_expense', 'photo_wanted'],
   categories: ['name', 'color', 'budget'],
@@ -68,7 +68,7 @@ const REQUIRED: Record<string, string[]> = {
   expenses: ['item', 'spent_on'], foods: ['name', 'eaten_on'], my_foods: ['name'], cars: ['name'],
   categories: ['name'], accounts: ['kind', 'name'], recurring: ['item', 'day'],
 };
-const NUMS = new Set(['amount', 'qty', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar', 'budget', 'price', 'year', 'day', 'category_id', 'account_id']);
+const NUMS = new Set(['amount', 'qty', 'grams', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar', 'budget', 'price', 'year', 'day', 'category_id', 'account_id']);
 const BOOLS = new Set(['skip_account', 'wanted', 'active', 'to_expense', 'remind', 'add_expense', 'photo_wanted']);
 const DATES = new Set(['spent_on', 'eaten_on']);
 const CHOICES: Record<string, string[]> = {
@@ -375,7 +375,8 @@ async function route(req: Request): Promise<Response> {
     const name = String(body.name ?? '').trim().slice(0, 120);
     if (!name) throw new HttpError(400, 'Type the food first');
     const qty = Number(body.qty) > 0 ? Number(body.qty) : 1;
-    return json(await estimateFood(user, name, qty, started));
+    const grams = Number(body.grams) > 0 && Number(body.grams) < 100000 ? Number(body.grams) : null;
+    return json(await estimateFood(user, name, qty, started, grams));
   }
   if (p0 === 'history' && p1 && p2 === 'undo' && m === 'POST') return json(await undoHistory(user, Number(p1)));
   if (p0 === 'history' && p1 && p2 === 'retry' && m === 'POST') return json(await retryHistory(user, Number(p1), started));

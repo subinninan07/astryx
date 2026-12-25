@@ -2,20 +2,45 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 export type ToastAction = { label: string; run: () => unknown };
 
+// While a sheet is open the screen behind it stays still; it keeps its place for when the sheet closes.
+let locks = 0;
+function lockPage() {
+  const root = document.getElementById('root');
+  if (locks++ === 0 && root) root.style.overflowY = 'hidden';
+  return () => { if (--locks === 0 && root) root.style.overflowY = ''; };
+}
+
 export function Sheet({ onClose, children }: { onClose: () => void; children: ReactNode }) {
-  // Tapping outside slides the sheet down first; Save and other buttons close it straight away.
+  // The ✕, tapping outside and Escape slide the sheet down first; Save and other buttons close it straight away.
   const [closing, setClosing] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const shut = useRef(false);
   const close = () => {
-    if (closing) return;
+    if (shut.current) return;
+    shut.current = true;
     setClosing(true);
     timer.current = setTimeout(onClose, 190);
   };
+  const latest = useRef(close);
+  latest.current = close;
+  const bg = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const unlock = lockPage();
+    // Escape closes only the sheet on top, so a form under it is kept.
+    const key = (e: KeyboardEvent) => {
+      const all = document.querySelectorAll('.sheet-bg');
+      if (e.key === 'Escape' && all[all.length - 1] === bg.current) latest.current();
+    };
+    window.addEventListener('keydown', key);
+    return () => { clearTimeout(timer.current); window.removeEventListener('keydown', key); unlock(); };
+  }, []);
   return (
-    <div className={'sheet-bg' + (closing ? ' out' : '')} onClick={close}>
-      <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog">
-        <div className="grab" />
+    <div ref={bg} className={'sheet-bg' + (closing ? ' out' : '')} onClick={close}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+        <div className="sheet-top">
+          <div className="grab" />
+          <button type="button" className="sheet-x" aria-label="Close" onClick={close}><Icon name="x" size={18} /></button>
+        </div>
         {children}
       </div>
     </div>
