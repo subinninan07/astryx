@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { addDays, api, dayOf, dow, guessMeal, niceDay, sum, todayIST } from '../api';
 import { useApp } from '../App';
-import { Bar, Fab, Nav, Sheet } from '../ui';
+import { Bar, Fab, MonthCalendar, Nav, Sheet } from '../ui';
 
 const NUT = ['calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar'] as const;
 const MEALS = ['breakfast', 'lunch', 'dinner', 'snack'];
@@ -16,6 +16,19 @@ export default function Food() {
   const [older, setOlder] = useState<any[] | null>(null);
   const [ver, setVer] = useState(0);
   const inWindow = day >= addDays(today, -7);
+  const [calOpen, setCalOpen] = useState(false);
+  const [calMonth, setCalMonth] = useState(day.slice(0, 7));
+  const [perDay, setPerDay] = useState<Record<string, number>>({});
+  const foodsKey = data.foods.map((x) => `${x.id}:${x.protein}`).join();
+
+  useEffect(() => setCalMonth(day.slice(0, 7)), [day]);
+  // Fetched only while the calendar is open.
+  useEffect(() => {
+    if (!calOpen) return;
+    api(`food-days?month=${calMonth}`)
+      .then((rows: any[]) => setPerDay(Object.fromEntries(rows.map((r) => [r.day, Number(r.protein)]))))
+      .catch((e) => toast(e.message));
+  }, [calOpen, calMonth, foodsKey, ver, toast]);
 
   useEffect(() => {
     setOlder(null);
@@ -54,6 +67,9 @@ export default function Food() {
     <div className="page">
       <div className="between"><h1>Food</h1><button className="link" onClick={() => setMine(true)}>My Foods</button></div>
       <Nav label={niceDay(day)} onPrev={() => setDay(addDays(day, -1))} onNext={() => setDay(addDays(day, 1))} canNext={day < today} />
+      <MonthCalendar month={calMonth} onMonth={setCalMonth} selected={day} onPick={setDay} onToggle={setCalOpen}
+        value={(d) => { const p = perDay[d] ?? 0; return p > 0 ? { text: `${Math.round(p)}g`, good: g.protein > 0 && p >= g.protein } : null; }}
+        hint="Protein for each day. Green means you hit your goal. Tap a date to see that day." />
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         {(['protein', 'calories'] as const).map((k) => {

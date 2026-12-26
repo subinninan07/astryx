@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
-import { addMonths, api, dayOf, monthName, rupee, sum, todayIST } from '../api';
+import { useEffect, useRef, useState } from 'react';
+import { addMonths, api, dayOf, monthName, niceDay, rupee, shortRupee, sum, todayIST } from '../api';
 import { useApp } from '../App';
-import { Bar, Fab, Icon, Sheet } from '../ui';
+import { cardBill, dueAfterBill } from '../bills';
+import { Bar, Fab, Icon, MonthCalendar, Sheet } from '../ui';
 
 const COLORS = ['#8F7BFF', '#38D9C0', '#FF9F5A', '#5B8CFF', '#FF7AA8', '#E5C850', '#7FD3FF', '#6B7090'];
 export const ord = (n: number) => n + (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th');
+const isCurrentMonth = (month: string) => month >= todayIST().slice(0, 7);
 export const daysIn = (month: string) => { const [y, m] = month.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
 
 export default function Money() {
@@ -15,7 +17,9 @@ export default function Money() {
   const [q, setQ] = useState('');
   const [found, setFound] = useState<any[] | null>(null);
   const [ver, setVer] = useState(0);
+  const [day, setDay] = useState<string | null>(null);
 
+  useEffect(() => setDay(null), [month]);
   useEffect(() => {
     const t = q.trim();
     if (t.length < 2) { setFound(null); return; }
@@ -40,11 +44,13 @@ export default function Money() {
     .filter((c) => c.spent >= c.budget * 0.8);
   const budget = Number(me.user.total_budget ?? 0);
 
-  const rows = data.expenses.filter((e) =>
-    filter === 'review' ? e.amount == null : filter === 'unassigned' ? e.account_id == null && e.amount != null : true);
+  const rows = data.expenses.filter((e) => (!day || dayOf(e.spent_on) === day) &&
+    (filter === 'review' ? e.amount == null : filter === 'unassigned' ? e.account_id == null && e.amount != null : true));
+  const spentOn = (d: string) => sum(data.expenses.filter((e) => dayOf(e.spent_on) === d), 'amount');
+  const addOn = day ?? (isCurrentMonth(month) ? todayIST() : `${month}-01`);
   const review = data.expenses.filter((e) => e.amount == null).length;
   const unassigned = data.expenses.filter((e) => e.account_id == null && e.amount != null).length;
-  const isCurrent = month >= todayIST().slice(0, 7);
+  const isCurrent = isCurrentMonth(month);
 
   return (
     <div className="page">
@@ -93,17 +99,21 @@ export default function Money() {
             </div>
           ))}
 
+          <MonthCalendar month={month} onMonth={setMonth} selected={day} onPick={(d) => setDay(d === day ? null : d)}
+            value={(d) => { const v = spentOn(d); return v > 0 ? { text: shortRupee(v) } : null; }}
+            hint="Tap a date to see its spends. Tap it again to see the whole month." />
+          {day && <div className="between s13"><b>{niceDay(day)} · {rupee(spentOn(day))}</b><button className="link" onClick={() => setDay(null)}>Show whole month</button></div>}
           <div className="chips">
             <button className={'chip' + (filter === 'all' ? ' on' : '')} onClick={() => setFilter('all')}>All</button>
             <button className={'chip' + (filter === 'review' ? ' on' : '')} onClick={() => setFilter('review')}>Needs review · {review}</button>
-            <button className={'chip' + (filter === 'unassigned' ? ' on' : '')} onClick={() => setFilter('unassigned')}>Unassigned · {unassigned}</button>
-            <button className="chip" onClick={() => setEdit({ spent_on: isCurrent ? todayIST() : `${month}-01` })}>+ Add</button>
+            <button className={'chip' + (filter === 'unassigned' ? ' on' : '')} onClick={() => setFilter('unassigned')}>Paid from: ? · {unassigned}</button>
+            <button className="chip" onClick={() => setEdit({ spent_on: addOn })}>+ Add</button>
           </div>
           <ExpenseList rows={rows} onPick={setEdit} />
         </>
       )}
       {edit && <EditExpense row={edit} onClose={() => { setEdit(null); setVer((v) => v + 1); }} />}
-      <Fab onClick={() => setEdit({ spent_on: isCurrent ? todayIST() : `${month}-01` })} />
+      <Fab onClick={() => setEdit({ spent_on: addOn })} />
     </div>
   );
 }
@@ -118,7 +128,7 @@ function ExpenseList({ rows, onPick, longDate }: { rows: any[]; onPick: (e: any)
         <button key={e.id} className="it" onClick={() => onPick(e)}>
           <div className="grow">
             <div style={{ fontWeight: 600 }}>{e.item}</div>
-            <div className="small dim">{longDate ? dayOf(e.spent_on) : dayOf(e.spent_on).slice(5)} · {catOf(e.category_id)?.name ?? 'Other'} · <span style={{ color: e.account_id ? undefined : 'var(--warn)' }}>{accOf(e.account_id)?.name ?? 'Unassigned'}</span>{e.source === 'bill' ? ' · bill' : ''}</div>
+            <div className="small dim">{longDate ? dayOf(e.spent_on) : dayOf(e.spent_on).slice(5)} · {catOf(e.category_id)?.name ?? 'Other'} · <span style={{ color: e.account_id ? undefined : 'var(--warn)' }}>{accOf(e.account_id)?.name ?? 'Paid from: ?'}</span>{e.source === 'bill' ? ' · bill' : ''}</div>
           </div>
           {e.amount == null ? <span className="tag" style={{ background: 'var(--warnbg)', color: 'var(--warn)' }}>Add ₹</span> : <b>{rupee(e.amount)}</b>}
         </button>
@@ -128,14 +138,20 @@ function ExpenseList({ rows, onPick, longDate }: { rows: any[]; onPick: (e: any)
   );
 }
 
-export function CategorySelect({ value, onChange }: { value: any; onChange: (v: any) => void }) {
+// With auto, "AI picks" is offered first: the category is chosen from the item when it is typed.
+// With only, just those categories are offered (and the one already picked).
+export function CategorySelect({ value, onChange, auto, only }: { value: any; onChange: (v: any) => void; auto?: boolean; only?: string[] }) {
   const { data } = useApp();
+  const fit = only && data.categories.filter((c) => only.some((n) => n.toLowerCase() === c.name.toLowerCase()) || c.id === Number(value));
+  const list = fit?.length ? only!.map((n) => fit.find((c) => c.name.toLowerCase() === n.toLowerCase())).filter(Boolean).concat(fit.filter((c) => !only!.some((n) => n.toLowerCase() === c.name.toLowerCase()))) as any[] : data.categories;
   const [adding, setAdding] = useState(false);
+  const pick = (v: string) => (v === 'new' ? setAdding(true) : onChange(v === 'ai' ? 'ai' : Number(v) || ''));
   return (
     <>
-      <label>Category<select value={value} onChange={(e) => (e.target.value === 'new' ? setAdding(true) : onChange(Number(e.target.value) || ''))}>
-        {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-        <option value="new">+ New category…</option></select></label>
+      <label>Category<select value={value} onChange={(e) => pick(e.target.value)}>
+        {auto && <option value="ai">AI picks</option>}
+        {list.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        {!only && <option value="new">+ New category…</option>}</select></label>
       {adding && <EditCategory row={{ color: COLORS[1] }} onClose={() => setAdding(false)} onSaved={(r) => onChange(r.id)} />}
     </>
   );
@@ -147,7 +163,7 @@ export function AccountSelect({ value, onChange }: { value: any; onChange: (v: a
   return (
     <>
       <label>Paid from<select value={value} onChange={(e) => (e.target.value === 'new' ? setAdding(true) : onChange(Number(e.target.value) || ''))}>
-        <option value="">Unassigned</option>{data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        <option value="">Not set</option>{data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
         <option value="new">+ New account or card…</option></select></label>
       {adding && <NewAccount onClose={() => setAdding(false)} onSaved={(r) => onChange(r.id)} />}
     </>
@@ -158,9 +174,16 @@ function NewAccount({ onClose, onSaved }: { onClose: () => void; onSaved: (row: 
   const { reload, toast } = useApp();
   const [kind, setKind] = useState<'bank' | 'card'>('bank');
   const [name, setName] = useState('');
+  // A card's bill date puts its bill in Bills, with reminders.
+  const [billDay, setBillDay] = useState<number | ''>('');
+  const [due, setDue] = useState<number | ''>('');
   async function save() {
     try {
       const r = await api('accounts', 'POST', { kind, name: name.trim() });
+      if (kind === 'card' && billDay) {
+        const bill = cardBill(r, billDay);
+        await api('recurring', 'POST', { ...bill, day: due || bill.day }).catch((e) => toast(e.message));
+      }
       onSaved(r); onClose(); await reload();
     } catch (e: any) { toast(e.message); }
   }
@@ -172,6 +195,17 @@ function NewAccount({ onClose, onSaved }: { onClose: () => void; onSaved: (row: 
         <button className={'chip' + (kind === 'card' ? ' on' : '')} onClick={() => setKind('card')}>Credit card</button>
       </div>
       <label>Name<input autoFocus value={name} placeholder={kind === 'bank' ? 'e.g. HDFC Savings' : 'e.g. ICICI Amazon Pay'} onChange={(e) => setName(e.target.value)} /></label>
+      {kind === 'card' && (
+        <>
+          <div className="grid2">
+            <label>Bill made on<select value={billDay} onChange={(e) => { const n = Number(e.target.value) || ''; setBillDay(n); if (n) setDue(dueAfterBill(n)); }}>
+              <option value="">Skip</option>{[...Array(31)].map((_, i) => <option key={i + 1} value={i + 1}>{ord(i + 1)}</option>)}</select></label>
+            <label>Pay by<select value={due} disabled={!billDay} onChange={(e) => setDue(Number(e.target.value) || '')}>
+              <option value="">-</option>{[...Array(31)].map((_, i) => <option key={i + 1} value={i + 1}>{ord(i + 1)}</option>)}</select></label>
+          </div>
+          <div className="small dim">Optional. With the bill date, the card's bill shows in Bills with reminders. Pay by is usually about 20 days after; check your statement.</div>
+        </>
+      )}
       <button onClick={save} disabled={!name.trim()}>Save</button>
     </Sheet>
   );
@@ -181,31 +215,59 @@ export function EditExpense({ row, onClose }: { row: any; onClose: () => void })
   const { data, reload, toast } = useApp();
   const otherId = data.categories.find((c) => c.name === 'Other')?.id ?? '';
   const onlyAccount = data.accounts.length === 1 ? data.accounts[0].id : '';
-  const [f, setF] = useState({
-    item: row.item ?? '', amount: row.amount ?? '', category_id: row.category_id ?? otherId,
+  const fresh = !row.id && row.category_id == null;
+  const [f, setF] = useState<any>({
+    item: row.item ?? '', amount: row.amount ?? '', category_id: fresh ? 'ai' : row.category_id ?? otherId,
     account_id: row.account_id ?? (row.id ? '' : onlyAccount), spent_on: dayOf(row.spent_on) || todayIST(),
   });
-  const set = (k: string, v: any) => setF({ ...f, [k]: v });
+  const set = (k: string, v: any) => setF((p: any) => ({ ...p, [k]: v }));
+  // While AI picks is on, the category follows the item; choosing one by hand turns it off.
+  const [auto, setAuto] = useState(fresh);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const picks = useRef(new Map<string, Promise<any>>());
+  const item = useRef(f.item);
+  item.current = f.item;
+  function pickFor(text: string) {
+    const k = text.trim().toLowerCase();
+    if (!picks.current.has(k)) picks.current.set(k, api('expense-category', 'POST', { item: text.trim() }).catch(() => null));
+    return picks.current.get(k)!;
+  }
+  async function autoPick(text = f.item, on = auto) {
+    if (!on || !text.trim()) return null;
+    const r = await pickFor(text);
+    if (item.current.trim().toLowerCase() !== text.trim().toLowerCase()) return null;
+    const id = r?.category_id ?? otherId;
+    set('category_id', id);
+    setNote(r?.from === 'past' ? `${r.name}, as last time for this item. Change it if you like.`
+      : r?.from === 'ai' ? `AI picked: ${r.name}. Change it if you like.`
+      : 'AI could not tell, so it goes to Other. Change it if you like.');
+    return id;
+  }
   async function save() {
-    const body = { ...f, amount: f.amount === '' ? null : Number(f.amount), category_id: f.category_id || null, account_id: f.account_id || null };
+    setBusy(true);
+    const cat = f.category_id === 'ai' ? (await autoPick()) ?? otherId : f.category_id;
+    const body = { ...f, amount: f.amount === '' ? null : Number(f.amount), category_id: cat || null, account_id: f.account_id || null };
     try {
       await api(row.id ? `expenses/${row.id}` : 'expenses', row.id ? 'PATCH' : 'POST', body);
       onClose(); await reload();
-    } catch (e: any) { toast(e.message); }
+    } catch (e: any) { toast(e.message); } finally { setBusy(false); }
   }
   async function del() { await api(`expenses/${row.id}`, 'DELETE'); onClose(); await reload(); }
   return (
     <Sheet onClose={onClose}>
       <h2>{row.id ? 'Edit expense' : 'Add expense'}</h2>
-      <label>Item<input value={f.item} onChange={(e) => set('item', e.target.value)} /></label>
+      <label>Item<input value={f.item} onBlur={() => autoPick()}
+        onChange={(e) => { set('item', e.target.value); if (auto) { set('category_id', 'ai'); setNote(''); } }} /></label>
       <div className="grid2">
         <label>Amount (₹)<input inputMode="decimal" value={f.amount} onChange={(e) => set('amount', e.target.value.replace(/[^\d.]/g, ''))} /></label>
         <label>Date<input type="date" value={f.spent_on} max={todayIST()} onChange={(e) => e.target.value && set('spent_on', e.target.value)} /></label>
       </div>
-      <CategorySelect value={f.category_id} onChange={(v) => set('category_id', v)} />
+      <CategorySelect auto={fresh} value={f.category_id} onChange={(v) => { set('category_id', v); setAuto(v === 'ai'); setNote(''); if (v === 'ai') autoPick(f.item, true); }} />
+      {note && <div className="small" style={{ color: 'var(--teal)', marginTop: -6 }}>{note}</div>}
       <AccountSelect value={f.account_id} onChange={(v) => set('account_id', v)} />
       {row.source === 'bill' && <div className="small dim">Added by a monthly bill. Changing it here changes only this month.</div>}
-      <button onClick={save} disabled={!f.item.trim()}>Save</button>
+      <button onClick={save} disabled={!f.item.trim() || busy}>{busy ? 'Saving…' : 'Save'}</button>
       {row.id && <button className="link" style={{ color: 'var(--bad)' }} onClick={del}>Delete</button>}
     </Sheet>
   );

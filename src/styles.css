@@ -9,10 +9,12 @@ html,body{height:100%;overflow:hidden}
 #root{height:100%;overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch}
 /* Soft glow at the top of every screen, as in the design. */
 body::before{content:"";position:fixed;left:0;right:0;top:0;height:360px;background:radial-gradient(120% 100% at 50% 0%,rgba(143,123,255,.17) 0,rgba(143,123,255,0) 70%);pointer-events:none;z-index:-1}
+/* A solid strip behind the clock and battery, so the page does not show through them when scrolled. */
+body::after{content:"";position:fixed;left:0;right:0;top:0;height:calc(env(safe-area-inset-top) + 10px);background:linear-gradient(var(--bg) 0,var(--bg) calc(100% - 10px),rgba(10,12,24,0) 100%);pointer-events:none;z-index:15}
 h1,h2,.num{font-family:'Space Grotesk',sans-serif;font-weight:700;margin:0}
 h1{font-size:28px}h2{font-size:20px}
 a{color:var(--accent2)}
-.page{padding:calc(env(safe-area-inset-top) + 20px) 18px calc(var(--dock) + 140px);max-width:520px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.page{padding:calc(env(safe-area-inset-top) + 34px) 18px calc(var(--dock) + 140px);max-width:520px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
 .row{display:flex;gap:10px;align-items:center}
 .between{display:flex;justify-content:space-between;align-items:center;gap:10px}
 .grow{flex:1;min-width:0}
@@ -49,6 +51,17 @@ button:disabled{opacity:.5}
 .grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
 .cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;text-align:center;font-size:12px}
 .cal span{padding:7px 0;border-radius:8px}
+.calbar{display:flex;align-items:center;justify-content:space-between;width:100%;background:none;border:0;padding:0;min-height:0;color:var(--text);font:600 14px Inter,system-ui,sans-serif;text-align:left}
+.calbar .row{gap:8px}
+.calv{margin-top:8px;gap:4px}
+.calv .cday{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:2px;padding:6px 0 4px;min-height:44px;border:0;border-radius:8px;background:none;color:var(--text);font:500 12px Inter,system-ui,sans-serif;outline:none}
+.calv .cday small{font-size:9.5px;line-height:1.2;color:var(--dim);white-space:nowrap;min-height:11px}
+.calv .cday small.good{color:var(--teal);font-weight:600}
+.calv .cday.today{box-shadow:inset 0 0 0 1px var(--line2)}
+.calv .cday.on{background:rgba(143,123,255,.28);box-shadow:inset 0 0 0 1.5px var(--accent);font-weight:700}
+.calv .cday.on small{color:var(--text)}
+.calv .cday.on small.good{color:var(--teal)}
+.calv .cday:disabled{color:#6B7090}
 .err{color:var(--bad);font-size:13px}
 .tag{font-size:11px;border-radius:6px;padding:2px 6px;font-weight:600}
 .list button.it{width:100%;background:none;color:var(--text);text-align:left;border-radius:0;font-weight:400;min-height:0}

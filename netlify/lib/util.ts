@@ -25,27 +25,6 @@ export function daysIn(month: string) {
   return new Date(Date.UTC(y, m, 0)).getUTCDate();
 }
 
-// Dates a monthly bill is due after the last month it was added, up to today (at most 12).
-export function billDates(day: number, lastMonth: string | null, today: string): string[] {
-  const cur = today.slice(0, 7);
-  const dom = Number(today.slice(8, 10));
-  let m = lastMonth ? addMonths(lastMonth, 1) : cur;
-  if (m < addMonths(cur, -11)) m = addMonths(cur, -11);
-  const out: string[] = [];
-  while (m <= cur) {
-    const d = Math.min(day, daysIn(m));
-    if (m < cur || dom >= d) out.push(`${m}-${pad(d)}`);
-    m = addMonths(m, 1);
-  }
-  return out;
-}
-
-// A new bill starts from its next due day, so one already paid this month is not added twice.
-export function billStartMonth(day: number, today: string) {
-  const cur = today.slice(0, 7);
-  return Number(today.slice(8, 10)) >= Math.min(day, daysIn(cur)) ? cur : addMonths(cur, -1);
-}
-
 function laOffsetMinutes(d: Date) {
   const name = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', timeZoneName: 'longOffset' })
     .formatToParts(d).find((p) => p.type === 'timeZoneName')?.value ?? '';
@@ -88,3 +67,20 @@ export function carScore(query: string, name: string) {
 export const GYM_MAX_STAY = 300;
 // How long the app waits for Leave before it asks "Did you go?" anyway (a Leave can be missed).
 export const GYM_HOLD = 180;
+
+// How alike two names are by their letter pairs, 0 to 1, so a spelling fix can be told from a different name.
+export function likeness(a: string, b: string) {
+  const pairs = (s: string) => {
+    const t = s.toLowerCase().replace(/[^a-z0-9]/g, '');
+    return Array.from({ length: Math.max(0, t.length - 1) }, (_, i) => t.slice(i, i + 2));
+  };
+  const x = pairs(a), y = pairs(b);
+  if (!x.length || !y.length) return a.trim().toLowerCase() === b.trim().toLowerCase() ? 1 : 0;
+  const left = [...y];
+  let same = 0;
+  for (const p of x) {
+    const i = left.indexOf(p);
+    if (i >= 0) { same++; left.splice(i, 1); }
+  }
+  return (2 * same) / (x.length + y.length);
+}

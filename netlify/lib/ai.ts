@@ -1,12 +1,12 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { sql, getLimits, quotaDay } from './db';
 import { HttpError, type User } from './auth';
-import { resetTimeIST } from './util';
-import { BRANDS, HW_SERIES } from '../../src/diecast';
+import { resetTimeIST, likeness } from './util';
+import { BRANDS, HW_SERIES, normBrand, normSeries } from '../../src/diecast';
 import { verify, foodIssues, boneCheck, numbersIn, saidNumber, type Checked, type Evidence, type Verdict } from './verify';
 
 export type Action = {
-  intent: 'expense' | 'food' | 'food_repeat' | 'diecast_add' | 'diecast_want' | 'diecast_check' | 'gym' | 'weight' | 'unsupported';
+  intent: 'expense' | 'food' | 'food_repeat' | 'diecast_add' | 'diecast_want' | 'diecast_check' | 'gym' | 'weight' | 'bill_paid' | 'unsupported';
   item?: string | null;
   amount?: number | null;
   category?: string | null;
@@ -40,7 +40,7 @@ export type Action = {
   doubt?: string | null;
 };
 
-const INTENTS = ['expense', 'food', 'food_repeat', 'diecast_add', 'diecast_want', 'diecast_check', 'gym', 'weight', 'unsupported'];
+const INTENTS = ['expense', 'food', 'food_repeat', 'diecast_add', 'diecast_want', 'diecast_check', 'gym', 'weight', 'bill_paid', 'unsupported'];
 const n = { type: Type.NUMBER, nullable: true };
 const s = { type: Type.STRING, nullable: true };
 
@@ -88,7 +88,12 @@ export function voiceNoteType(b: Uint8Array): { mime: string; ext: string } | nu
   return null;
 }
 
-type Ctx = { today: string; now: string; categories: string[]; accounts: string[]; myFoods: string[] };
+type Ctx = { today: string; now: string; categories: string[]; accounts: string[]; myFoods: string[]; bills?: string[] };
+
+// The same rule for voice entries and for a spend typed by hand.
+const PICK_CATEGORY = `Pick the most specific one that fits, as an accountant would
+  (e.g. petrol is Fuel, an auto or cab is Transportation, vegetables or milk bought are Groceries, a meal or snack is Food & Dining,
+  Netflix is Subscriptions, a phone recharge is Mobile & Internet, when those are in the list); if none fits, use "Other".`;
 
 function prompt(ctx: Ctx) {
   return `You turn one spoken sentence into tracker actions for an Indian user. Money is in rupees.
@@ -105,7 +110,7 @@ Accuracy comes first:
 - doubt = a short note when an important detail was unclear (a number or name you could not make out, or two possible meanings); else null.
 Return one action per thing said. Allowed intents:
 - expense: money spent. item = a short, clear name for what was bought; fix speech-to-text mistakes (e.g. "Yefon" -> "Earphone"). amount only if a number was said, else null. Never guess a price.
-  category must be exactly one of: ${ctx.categories.join(', ')}. Pick the one an accountant would; if none fits, use "Other".
+  category must be exactly one of: ${ctx.categories.join(', ')}. ${PICK_CATEGORY}
   account = how it was paid, only if the sentence names it, using the closest of: ${ctx.accounts.join(', ') || '(none)'}; else null.
 - food: something eaten or drunk. Fill qty, meal (from words or the time of day), grams, cooked, method and nutrition totals for the whole amount eaten.
   Food is cooked unless the user says raw or uncooked: people say what they ate, not the raw ingredient. "200 g tapioca" is boiled tapioca (kappa),
@@ -127,13 +132,16 @@ Return one action per thing said. Allowed intents:
 - diecast_add: a diecast model car the user got, of any brand. As the collector, write car_name as the real casting name that brand sells it under,
   fixing a misheard or wrong name (e.g. "Nissan GTS" when the casting is "Nissan Skyline GT-R"). Fix it only when you are sure; otherwise keep the words said.
   car_brand = one of ${BRANDS.join(', ')}, or the brand said if it is another one. If no brand is said, use Hot Wheels, unless only another brand makes that model.
-  car_series: for Hot Wheels one of ${HW_SERIES.join(', ')} (TH = Treasure Hunt, STH = Super Treasure Hunt), or the series said; for other brands the series or line said. Null if not said.
+  car_series: only for Hot Wheels, one of ${HW_SERIES.join(', ')} (TH = Treasure Hunt, STH = Super Treasure Hunt), or the series said; for other brands always null.
+  If no series is said for Hot Wheels: the line this casting is sold in, which is Mainline unless the casting is only made in another line (never guess Treasure Hunt or Super Treasure Hunt).
   car_color and car_year (the model's year) only if said. "Hot Wheels Red Bull" means the Red Bull racing car, not the drink.
   got_how = gift if it was a gift (gift_from = who), else bought. If a price was said, put it in amount (and account if named). Do NOT return a separate expense for the car.
   to_expense = true only when the car was just bought (today, or on a day that was said, e.g. "I bought it yesterday for 300").
   false when the user is adding a car they already had to the collection (e.g. "add my old Skyline, it cost 300", "I have the Supra").
 - diecast_want: the user wants a model or asks to add it to the wishlist. car_name, car_brand and car_series as above.
 - diecast_check: the user asks if they already have a model. car_name and car_brand as above.
+- bill_paid: the user says they paid, or it got debited, one of their bills (subscriptions, rent, EMI, SIP, insurance, card bills): ${ctx.bills?.join(', ') || 'none'}.
+  item = that bill's exact name from this list. Do NOT also return an expense for it: the bill adds its own expense.
 - gym: the user went (went=true) or skipped (went=false) the gym.
 - weight: the user's body weight. kg = the weight in kg (convert pounds).
 - unsupported: anything else. text = that part of the sentence.
@@ -180,15 +188,36 @@ export async function checkLimits(user: User) {
   return { busy: minute.c >= limits.perMinute, rest: (rest?.value ?? {}) as Record<string, string> };
 }
 
-// single = only one of the two AIs answered.
-async function countCall(user: User, single: boolean) {
+// Requests sent to each service for one entry, and what the services said about their limits.
+type Tally = { gemini: number; groq: number; whisper: number; limits: Record<string, unknown> };
+const newTally = (): Tally => ({ gemini: 0, groq: 0, whisper: 0, limits: {} });
+
+// Groq tells its limits in every answer: requests per day (and left today), tokens per minute.
+function groqLimits(h: Headers) {
+  const n = (k: string) => { const v = h.get(k); return v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null; };
+  const perDay = n('x-ratelimit-limit-requests');
+  return perDay == null ? null : { perDay, leftToday: n('x-ratelimit-remaining-requests'), tokensPerMinute: n('x-ratelimit-limit-tokens'), at: new Date().toISOString() };
+}
+// Gemini tells its daily limit only when it is reached.
+function geminiDayLimit(e: any) {
+  for (const m of String(e?.message ?? '').matchAll(/"quotaId":\s*"([^"]*)"((?:(?!"quotaId")[\s\S])*?)"quotaValue":\s*"(\d+)"/g))
+    if (/PerDay/i.test(m[1])) return { perDay: Number(m[3]), at: new Date().toISOString() };
+  return null;
+}
+
+// entry = a voice or typed entry was read (counted against the daily limits); single = only one of the two AIs answered.
+async function countUse(userId: number, t: Tally, entry?: { single: boolean }) {
   const day = quotaDay();
-  const b = single ? 1 : 0;
+  const c = entry ? 1 : 0, b = entry?.single ? 1 : 0;
   await sql.transaction([
-    sql`INSERT INTO ai_usage (user_id, day, calls, backup) VALUES (${user.id}, ${day}, 1, ${b})
-        ON CONFLICT (user_id, day) DO UPDATE SET calls = ai_usage.calls + 1, backup = ai_usage.backup + ${b}`,
-    sql`INSERT INTO ai_calls DEFAULT VALUES`,
-    sql`DELETE FROM ai_calls WHERE at < now() - interval '10 minutes'`,
+    sql`INSERT INTO ai_usage (user_id, day, calls, backup, gemini, groq, whisper) VALUES (${userId}, ${day}, ${c}, ${b}, ${t.gemini}, ${t.groq}, ${t.whisper})
+        ON CONFLICT (user_id, day) DO UPDATE SET calls = ai_usage.calls + ${c}, backup = ai_usage.backup + ${b},
+          gemini = ai_usage.gemini + ${t.gemini}, groq = ai_usage.groq + ${t.groq}, whisper = ai_usage.whisper + ${t.whisper}`,
+    ...(entry ? [sql`INSERT INTO ai_calls DEFAULT VALUES`, sql`DELETE FROM ai_calls WHERE at < now() - interval '10 minutes'`] : []),
+    ...(Object.keys(t.limits).length
+      ? [sql`INSERT INTO settings (key, value) VALUES ('service_limits', ${JSON.stringify(t.limits)}::jsonb)
+             ON CONFLICT (key) DO UPDATE SET value = settings.value || EXCLUDED.value`]
+      : []),
   ]);
 }
 
@@ -269,11 +298,11 @@ function readAnswer(out: any): { heard: string; actions: Action[] } {
   return { heard, actions: out.actions.map(clean).filter(Boolean) as Action[] };
 }
 
-async function geminiJSON(key: string, contents: any, system: string, schema: any, until: number, retry = false) {
+async function geminiJSON(key: string, contents: any, system: string, schema: any, until: number, retry: boolean, t: Tally) {
   if (until - Date.now() < 1000) throw new Error('no time left for Gemini');
   const ai = new GoogleGenAI({ apiKey: key });
   const call = () =>
-    ai.models.generateContent({
+    (t.gemini++, ai.models.generateContent({
       model: process.env.GEMINI_MODEL || 'gemini-flash-lite-latest',
       contents,
       config: {
@@ -283,7 +312,7 @@ async function geminiJSON(key: string, contents: any, system: string, schema: an
         temperature: 0,
         httpOptions: { timeout: Math.max(1000, until - Date.now()), retryOptions: { attempts: 1 } },
       },
-    });
+    }));
   let res;
   try {
     res = await call();
@@ -295,12 +324,12 @@ async function geminiJSON(key: string, contents: any, system: string, schema: an
   return readJSON(res.text);
 }
 
-async function viaGemini(key: string, input: string | VoiceNote, system: string, until: number, retry: boolean) {
+async function viaGemini(key: string, input: string | VoiceNote, system: string, until: number, retry: boolean, t: Tally) {
   const note = typeof input === 'string' ? null : input;
   const contents = note
     ? [{ role: 'user', parts: [{ inlineData: { mimeType: note.mime, data: Buffer.from(note.data).toString('base64') } }, { text: 'The sentence is in this voice note.' }] }]
     : input;
-  const out = readAnswer(await geminiJSON(key, contents, note ? system + VOICE_NOTE : system, note ? VOICE_SCHEMA : SCHEMA, until, retry));
+  const out = readAnswer(await geminiJSON(key, contents, note ? system + VOICE_NOTE : system, note ? VOICE_SCHEMA : SCHEMA, until, retry, t));
   if (note && !out.heard) throw new BadAnswer();
   return out;
 }
@@ -312,12 +341,13 @@ calories, protein_g, carbs_g, fat_g, fiber_g, sugar_g, bone_pct, car_name, car_b
 got_how (bought|gift|other), gift_from, went (true|false), kg, from_date, date, text, doubt.
 Numbers are plain numbers, not text.`;
 
-async function groqJSON(key: string, system: string, text: string, until: number) {
+async function groqJSON(key: string, system: string, text: string, until: number, t: Tally) {
   const ms = until - Date.now();
   if (ms < 1000) throw new Error('no time left for Groq');
   const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
   // Groq advises 0.5–0.7 for reasoning models; 0 can make them repeat themselves.
   const reasoning = model.startsWith('openai/gpt-oss');
+  t.groq++;
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
@@ -329,17 +359,19 @@ async function groqJSON(key: string, system: string, text: string, until: number
     }),
     signal: AbortSignal.timeout(ms),
   });
+  const lim = groqLimits(res.headers);
+  if (lim) t.limits.groq = lim;
   if (!res.ok) throw Object.assign(new Error(`Groq ${res.status}: ${(await res.text()).slice(0, 300)}`), { status: res.status });
   const data: any = await res.json();
   return readJSON(data?.choices?.[0]?.message?.content);
 }
 
-const viaGroq = async (key: string, text: string, system: string, until: number) => readAnswer(await groqJSON(key, system + SHAPE, text, until)).actions;
+const viaGroq = async (key: string, text: string, system: string, until: number, t: Tally) => readAnswer(await groqJSON(key, system + SHAPE, text, until, t)).actions;
 
 const WHISPER_TYPES = ['m4a', 'mp3', 'wav', 'ogg', 'flac', 'webm', 'mp4'];
 
 // Groq's Whisper hears the recording on its own and writes it in English.
-async function hearViaGroq(key: string, note: VoiceNote, until: number) {
+async function hearViaGroq(key: string, note: VoiceNote, until: number, t: Tally) {
   const ms = until - Date.now();
   if (ms < 1000) throw new Error('no time left for Groq');
   if (!WHISPER_TYPES.includes(note.ext)) throw Object.assign(new Error(`Whisper cannot hear .${note.ext} audio`), { status: 400 });
@@ -348,12 +380,15 @@ async function hearViaGroq(key: string, note: VoiceNote, until: number) {
   form.append('model', 'whisper-large-v3');
   form.append('response_format', 'json');
   form.append('temperature', '0');
+  t.whisper++;
   const res = await fetch('https://api.groq.com/openai/v1/audio/translations', {
     method: 'POST',
     headers: { authorization: `Bearer ${key}` },
     body: form,
     signal: AbortSignal.timeout(ms),
   });
+  const lim = groqLimits(res.headers);
+  if (lim) t.limits.whisper = lim;
   if (!res.ok) throw Object.assign(new Error(`Groq audio ${res.status}: ${(await res.text()).slice(0, 300)}`), { status: res.status });
   const data: any = await res.json();
   const heard = typeof data?.text === 'string' ? data.text.trim().slice(0, 500) : '';
@@ -367,13 +402,13 @@ const failText = (e: any) =>
   : e?.status === 400 ? 'The AI could not use this request.'
   : 'The AI did not answer in time.';
 
-async function judgeFoods(cases: Checked[], sentence: string, ev: Evidence, gemini: string | null, groq: string | null, until: number) {
+async function judgeFoods(cases: Checked[], sentence: string, ev: Evidence, gemini: string | null, groq: string | null, until: number, t: Tally) {
   const pick = (a: any) => Object.fromEntries(['food', 'grams', 'cooked', 'calories', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'sugar_g', 'bone_pct'].map((k) => [k, a[k] ?? null]));
   const input = JSON.stringify({
     sentence,
     foods: cases.map((c, id) => ({ id, food: c.action.food, qty: c.action.qty ?? 1, first: pick(c.judge![0]), ...(c.judge![0] === c.judge![1] ? {} : { second: pick(c.judge![1]) }) })),
   });
-  const out = gemini ? await geminiJSON(gemini, input, JUDGE, JUDGE_SCHEMA, until) : await groqJSON(groq!, JUDGE + JUDGE_SHAPE, input, until);
+  const out = gemini ? await geminiJSON(gemini, input, JUDGE, JUDGE_SCHEMA, until, false, t) : await groqJSON(groq!, JUDGE + JUDGE_SHAPE, input, until, t);
   const nums = new Set(ev.texts.flatMap((t) => [...numbersIn(t)]));
   const raw = ev.texts.some((t) => /\b(raw|uncooked|kacha|kachha|kaccha|pacha)\b/i.test(t));
   let settled = 0;
@@ -418,14 +453,15 @@ export async function readEntry(user: User, input: string | VoiceNote, ctx: Ctx,
   if (!useGem && !useGroq) throw new HttpError(503, 'The AI is busy right now.');
 
   let groqHeard = '';
+  const t = newTally();
   const off = Promise.reject(new Error('off'));
   off.catch(() => {});
   const [g, q] = await Promise.allSettled([
-    useGem ? viaGemini(gemini!, input, system, deadline, !useGroq) : off,
+    useGem ? viaGemini(gemini!, input, system, deadline, !useGroq, t) : off,
     useGroq
       ? (async () => {
-          const text = note ? (groqHeard = await hearViaGroq(groq!, note, deadline - 1500)) : (input as string);
-          return { heard: groqHeard, actions: await viaGroq(groq!, text, system, deadline) };
+          const text = note ? (groqHeard = await hearViaGroq(groq!, note, deadline - 1500, t)) : (input as string);
+          return { heard: groqHeard, actions: await viaGroq(groq!, text, system, deadline, t) };
         })()
       : off,
   ]);
@@ -436,9 +472,12 @@ export async function readEntry(user: User, input: string | VoiceNote, ctx: Ctx,
     const e = r.reason;
     models[name] = failText(e);
     console.error(`${name} failed:`, e?.status ?? '', e?.message ?? e);
+    const day = name === 'gemini' ? geminiDayLimit(e) : null;
+    if (day) t.limits.gemini = day;
     await restModel(name, e).catch(() => {});
   }
   if (!gem && !grq) {
+    await countUse(user.id, t).catch(() => {});
     const e = useGem ? (g as PromiseRejectedResult).reason : (q as PromiseRejectedResult).reason;
     // What Groq heard is kept, so the entry can be retried from History.
     throw Object.assign(new HttpError(503, failText(e)), { heard: groqHeard });
@@ -451,12 +490,94 @@ export async function readEntry(user: User, input: string | VoiceNote, ctx: Ctx,
   const cases = verdict.save.filter((c) => c.judge);
   if (cases.length && Date.now() < started + JUDGE_START_MS) {
     try {
-      judged = await judgeFoods(cases, texts.join(' / '), ev, gem ? gemini! : null, gem ? null : groq!, started + JUDGE_END_MS);
+      judged = await judgeFoods(cases, texts.join(' / '), ev, gem ? gemini! : null, gem ? null : groq!, started + JUDGE_END_MS, t);
     } catch (e: any) {
       console.error('Food check failed:', e?.status ?? '', e?.message ?? e);
     }
   }
   for (const c of verdict.save) delete c.judge;
-  await countCall(user, !!gemini && !!groq && !(gem && grq));
+  await countUse(user.id, t, { single: !!gemini && !!groq && !(gem && grq) });
   return { heard: note ? gem?.heard || groqHeard : '', verdict, models, judged };
+}
+
+// Admin's test buttons: one tiny request, to see whether the key works. It counts like any other request.
+export async function testAI(userId: number, which: 'gemini' | 'groq') {
+  const key = which === 'gemini' ? process.env.GEMINI_API_KEY : process.env.GROQ_API_KEY;
+  if (!key) return { ok: false, ms: 0, error: `${which === 'gemini' ? 'GEMINI_API_KEY' : 'GROQ_API_KEY'} is not set in Netlify` };
+  const t = newTally();
+  const start = Date.now();
+  try {
+    if (which === 'gemini') await geminiJSON(key, 'Say OK', 'Reply with JSON: {"ok": true}', { type: Type.OBJECT, properties: { ok: { type: Type.BOOLEAN } } }, start + 8000, false, t);
+    else await groqJSON(key, 'Reply with JSON: {"ok": true}', 'Say OK', start + 8000, t);
+    return { ok: true, ms: Date.now() - start };
+  } catch (e: any) {
+    const day = which === 'gemini' ? geminiDayLimit(e) : null;
+    if (day) t.limits.gemini = day;
+    return { ok: false, ms: Date.now() - start, error: `${e?.status ? e.status + ': ' : ''}${String(e?.message ?? e).slice(0, 200)}` };
+  } finally {
+    await countUse(userId, t).catch(() => {});
+  }
+}
+
+// The spelling fix and "AI picks" are small helps, not entries. They are skipped (the form still works) when the person or the app
+// has used up the day's AI calls, many entries are being read this minute, or a service is resting after its limit.
+// Gemini is asked first and Groq only if Gemini fails, so they use one request each and leave Groq for voice entries.
+async function askHelper<T>(user: User, system: string, text: string, schema: any, good: (out: any) => T): Promise<T | null> {
+  const lim = await checkLimits(user).catch(() => null);
+  if (!lim || lim.busy) return null;
+  const gemini = !resting(lim.rest.gemini) ? process.env.GEMINI_API_KEY : undefined;
+  const groq = !resting(lim.rest.groq) ? process.env.GROQ_API_KEY : undefined;
+  const t = newTally();
+  const start = Date.now();
+  try {
+    if (gemini) {
+      try { return good(await geminiJSON(gemini, text, system, schema, start + (groq ? 3500 : 6000), false, t)); }
+      catch (e) { if (!(e instanceof BadAnswer)) await restModel('gemini', e).catch(() => {}); }
+    }
+    if (groq) {
+      try { return good(await groqJSON(groq, system, text, start + 6500, t)); }
+      catch (e) { if (!(e instanceof BadAnswer)) await restModel('groq', e).catch(() => {}); }
+    }
+    return null;
+  } finally {
+    await countUse(user.id, t).catch(() => {});
+  }
+}
+
+// The car form: the typed model name with its spelling fixed, and for Hot Wheels with no series, the line it is most likely sold in.
+// When no AI answers, the name stays as typed and the series is Mainline.
+export async function fixCar(user: User, car: { name: string; brand: string | null; series: string | null }) {
+  const brand = normBrand(car.brand) ?? 'Hot Wheels';
+  const askSeries = brand === 'Hot Wheels' && !car.series;
+  const lines = HW_SERIES.filter((s) => !/treasure hunt/i.test(s));
+  const system = `You are an expert diecast collector who knows the line-ups of ${BRANDS.join(', ')} and other brands.
+The user typed the name of a ${brand} model. Fix its spelling and capitals the way the car's name is written (e.g. "Porshe 911 gt3 rs" is "Porsche 911 GT3 RS",
+"nissan skyline gtr r34" is "Nissan Skyline GT-R R34"), in plain English letters. Keep the same car and the same words: do not add a maker, brand, series, year or colour.
+If it is already right, or you are not sure, give it back as typed.` + (askSeries
+    ? `\nAlso give series: the Hot Wheels line this casting is sold in, one of ${lines.join(', ')}. It is Mainline unless this casting is only made in another line.`
+    : '') + `\nReply with JSON only: {"name": "...", "series": ${askSeries ? '"..."' : 'null'}}`;
+  const good = (out: any) => {
+    const name = typeof out?.name === 'string' ? out.name.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+    if (!name || likeness(name, car.name) < 0.7) throw new BadAnswer();
+    const series = normSeries(out?.series);
+    return { name, series: askSeries && series && lines.includes(series) ? series : null };
+  };
+  const schema = { type: Type.OBJECT, properties: { name: { type: Type.STRING }, series: { type: Type.STRING, nullable: true } }, required: ['name'] };
+  const r = await askHelper(user, system, car.name, schema, good);
+  return { name: r?.name ?? car.name, series: askSeries ? (r?.series ?? 'Mainline') : null };
+}
+
+// A spend typed by hand with "AI picks": the category for its item, from the person's own list.
+export async function pickCategory(user: User, item: string, categories: string[]) {
+  const system = `You file personal expenses in India. The user typed the item of one spend. Give its category, which must be exactly one of:
+${categories.join(', ')}. ${PICK_CATEGORY}
+Reply with JSON only: {"category": "..."}`;
+  const good = (out: any) => {
+    const said = typeof out?.category === 'string' ? out.category.trim().toLowerCase() : '';
+    const name = categories.find((c) => c.toLowerCase() === said);
+    if (!name) throw new BadAnswer();
+    return name;
+  };
+  const schema = { type: Type.OBJECT, properties: { category: { type: Type.STRING } }, required: ['category'] };
+  return askHelper(user, system, item, schema, good);
 }

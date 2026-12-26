@@ -95,7 +95,7 @@ export default function Settings({ onLogout }: { onLogout: () => void }) {
         ) : (
           <button className="ghost" onClick={newKey}>Get Shortcut key</button>
         )}
-        <div className="small dim">Said something wrong? Open History and tap Undo. What you say (the recording, or the text with Dictate Text) is sent to Google Gemini to understand it, or to Groq when Gemini is busy. On their free plans they may use it to improve their products.</div>
+        <div className="small dim">Said something wrong? Open History and tap Undo. What you say (the recording, or the text with Dictate Text) is sent to outside AI services to understand it. On their free plans they may use it to improve their products.</div>
       </div>
 
       {me.user.sections.includes('gym') && <GymCheckIn />}

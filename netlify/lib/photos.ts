@@ -1,6 +1,6 @@
 import { HttpError } from './auth';
 
-// Real photos of diecast models from the brands' fan wikis (MediaWiki sites with an open API). Nothing is generated.
+// Real photos of diecast models from Amazon India (through SerpApi) and the brands' fan wikis (MediaWiki sites with an open API). Nothing is generated.
 const WIKIS: Record<string, [string, string]> = {
   'Hot Wheels': ['hotwheels.fandom.com', 'Hot Wheels Wiki'],
   Matchbox: ['matchbox.fandom.com', 'Matchbox Wiki'],
@@ -11,6 +11,13 @@ const WIKIS: Record<string, [string, string]> = {
   Tomica: ['tomica.fandom.com', 'Tomica Wiki'],
   Maisto: ['maisto.fandom.com', 'Maisto Wiki'],
 };
+// Diecast brands whose name in an Amazon title means it is not the brand searched for.
+const OTHER_BRANDS = ['matchbox', 'mini gt', 'minigt', 'tarmac works', 'inno64', 'inno 64', 'tomica', 'kaido house', 'maisto', 'welly', 'kinsmart', 'bburago',
+  'burago', 'majorette', 'jada', 'greenlight', 'siku', 'centy', 'norev', 'solido', 'autoart', 'minichamps', 'kyosho', 'm2 machines', 'johnny lightning', 'racing champions'];
+const SISTER: Record<string, string[]> = { 'Kaido House': ['minigt'] };
+const SMALL_SCALE = new Set(['Hot Wheels', 'Matchbox', 'MINI GT', 'Tarmac Works', 'INNO64', 'Kaido House', 'Tomica']);
+const BIG_SCALE = /\b1\s*[:/]\s*(12|18|24|32|36|43)\b/;
+const PACK = /\bpack of \d+|\b\d+[- ]?(car )?pack\b|\bset of \d+/;
 const IMAGE_HOST = 'static.wikia.nocookie.net';
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const MAX_PHOTO = 4 * 1024 * 1024;
@@ -20,9 +27,10 @@ const UA = 'Astryx/1.0 (personal diecast collection app)';
 const NO_PHOTO = /image[_ ]?not[_ ]?available|no[_ ]?image|placeholder|coming[_ ]?soon/i;
 
 export type Car = { name: string; brand?: string | null; series?: string | null; year?: number | null; color?: string | null };
-// sure = the page is exactly this model, so its photo may be used without asking.
-export type Photo = { url: string; label: string; page: string; sure: boolean };
-export type Found = { photos: Photo[]; site: string | null };
+// sure = the page is exactly this model, so its photo may be used without asking. thumb = a small copy to show in the list.
+export type Photo = { url: string; thumb?: string; label: string; page: string; sure: boolean };
+// retry: the wiki could not be reached and no photo is sure, so a car added by voice should look again later.
+export type Found = { photos: Photo[]; site: string | null; amazon: boolean; amazonError?: string; retry?: boolean };
 
 // Each call stops at 4 seconds, and all of them together by the deadline, so the request ends before Netlify's 10.
 async function wiki(host: string, params: Record<string, string>, until: number) {
@@ -127,11 +135,13 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // The best photos for a car, best first. Everything given is used: the brand picks the wiki, the name finds the model's pages,
 // and the year, colour and series find the pages and versions that have them.
-export async function findPhotos(car: Car, until = Date.now() + 7000): Promise<Found> {
+// The brand's own name is not part of the model's name.
+const nameOnly = (car: Car, brand: string) => car.name.replace(new RegExp(`\\b${escapeRe(brand)}\\b`, 'gi'), ' ').replace(/\s+/g, ' ').trim() || car.name.trim();
+
+async function findOnWiki(car: Car, until: number): Promise<{ photos: Photo[]; site: string | null }> {
   const brand = car.brand ?? 'Hot Wheels';
   const [host, site] = Object.hasOwn(WIKIS, brand) ? WIKIS[brand] : [null, null];
-  // The brand's own name is not part of the model's name.
-  const name = car.name.replace(new RegExp(`\\b${escapeRe(brand)}\\b`, 'gi'), ' ').replace(/\s+/g, ' ').trim() || car.name.trim();
+  const name = nameOnly(car, brand);
   if (!host || !words(name).length) return { photos: [], site };
   const pageUrl = (t: string) => `https://${host}/wiki/${encodeURIComponent(t.replace(/ /g, '_'))}`;
   // A brand that shares its wiki with another is added to the search, and its own pages rank above the other brand's.
@@ -199,14 +209,88 @@ export async function findPhotos(car: Car, until = Date.now() + 7000): Promise<F
   return { photos: out.slice(0, 8), site };
 }
 
+// Amazon India, searched with the brand, name, series and colour. Its photos are mostly the car in its package.
+// A listing whose title has the whole name (and the colour given) ranks first; sponsored listings are left out.
+async function findOnAmazon(key: string, car: Car, until: number): Promise<Photo[]> {
+  const ms = Math.min(7500, until - Date.now());
+  if (ms < 500) throw new Error('amazon: out of time');
+  const brand = car.brand ?? 'Hot Wheels';
+  const name = nameOnly(car, brand);
+  // A name with no English letters or digits cannot be matched to a listing.
+  if (!words(name).length) return [];
+  const k = [brand, name, car.series ?? '', car.color ?? ''].map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ');
+  const u = new URL('https://serpapi.com/search');
+  for (const [p, v] of Object.entries({ engine: 'amazon', amazon_domain: 'amazon.in', k, api_key: key })) u.searchParams.set(p, v);
+  const res = await fetch(u, { signal: AbortSignal.timeout(ms) });
+  const data: any = await res.json().catch(() => null);
+  if (!res.ok || !data || data.error) throw new Error(`Amazon search ${res.status}: ${data ? String(data.error ?? '').slice(0, 200) : 'the answer was cut off or could not be read'}`);
+  const nameWords = words(name);
+  const colour = detailWords(car.color);
+  const hasName = (t: string) => nameWords.every((w) => hasWord(t, w));
+  const fits = (t: string) => hasName(t) && colour.every((w) => colourIn(t, w));
+  // Another brand's car, a bigger scale than the brand makes, or a multi-car pack is not this car, so it goes lower.
+  const mine = [compact(brand), ...(SISTER[brand] ?? [])];
+  const others = OTHER_BRANDS.filter((b) => !mine.includes(compact(b)));
+  const otherBrand = (t: string) => { const s = ` ${words(t).join(' ')} `; return others.some((b) => s.includes(` ${b} `)); };
+  const notThisCar = (t: string) => otherBrand(t) || (SMALL_SCALE.has(brand) && BIG_SCALE.test(t)) || PACK.test(t);
+  const ownBrand = (t: string) => (brand === 'Hot Wheels' ? /\b(hot ?wheels|hw)\b/.test(t) : compact(t).includes(compact(brand)));
+  const https = (s: unknown): s is string => typeof s === 'string' && s.startsWith('https://');
+  const items = (Array.isArray(data?.organic_results) ? data.organic_results : [])
+    .filter((x: any) => !x?.sponsored && https(x?.thumbnail) && typeof x.title === 'string')
+    .slice(0, 40)
+    .map((x: any, i: number) => {
+      const t = plain(unescape(x.title));
+      const fit = fits(t), off = notThisCar(t);
+      return { x, i, fit: fit && !off && ownBrand(t), s: (fit ? 2 : hasName(t) ? 1 : 0) + (car.year && hasWord(t, String(car.year)) ? 0.5 : 0) - (off ? 2 : 0) };
+    })
+    .sort((a: any, b: any) => b.s - a.s || a.i - b.i)
+    .slice(0, 8);
+  return items.map(({ x, fit }: any, n: number) => ({
+    // The list's small photo, and the same photo at full size (the size code in its name taken out).
+    url: x.thumbnail.replace(/\._[^/]+?_\.(jpe?g|png|webp)$/i, '.$1'),
+    thumb: x.thumbnail,
+    label: [unescape(x.title).slice(0, 90), typeof x.price === 'string' ? x.price.slice(0, 20) : ''].filter(Boolean).join(' · '),
+    page: https(x.link_clean) ? x.link_clean : https(x.link) ? x.link : x.thumbnail,
+    sure: n === 0 && fit,
+  }));
+}
+
+// Amazon and the wiki are searched at the same time, and Amazon's photos come first. When the wiki has exactly this model,
+// that one is the photo a voice-added car gets. Without the SerpApi key, or when Amazon fails, the wiki's photos are still shown.
+export async function findPhotos(given: Car, until = Date.now() + 8000): Promise<Found> {
+  const key = process.env.SERPAPI_KEY;
+  // Only Hot Wheels cars have a series. Amazon is searched with it (Mainline when none is given);
+  // the wiki has no page named Mainline, so there it is left out.
+  const hw = (given.brand ?? 'Hot Wheels') === 'Hot Wheels';
+  const series = hw ? given.series?.trim() || 'Mainline' : null;
+  const forAmazon = { ...given, series };
+  const forWiki = { ...given, series: series && !/^main ?line$/i.test(series) ? series : null };
+  const [a, w] = await Promise.allSettled([key ? findOnAmazon(key, forAmazon, until) : Promise.resolve(null), findOnWiki(forWiki, until)]);
+  const amazon = a.status === 'fulfilled' ? a.value : null;
+  const amazonError = a.status === 'rejected' ? String(a.reason?.message ?? a.reason).slice(0, 300) : undefined;
+  if (amazonError) console.error('amazon photos', amazonError);
+  if (w.status === 'rejected' && !amazon?.length) throw w.reason;
+  const wiki = w.status === 'fulfilled' ? w.value : { photos: [], site: null };
+  const wikiSure = wiki.photos.filter((p) => p.sure);
+  const out: Photo[] = [];
+  for (const p of [...(amazon ?? []).map((p) => (wikiSure.length ? { ...p, sure: false } : p)), ...wikiSure, ...wiki.photos.filter((p) => !p.sure)])
+    if (!out.some((x) => x.url === p.url)) out.push(p);
+  const retry = w.status === 'rejected' && !out.some((p) => p.sure);
+  return { photos: out.slice(0, 12), site: wiki.site, amazon: !!amazon, ...(amazonError ? { amazonError } : {}), ...(retry ? { retry } : {}) };
+}
+
 const imageUrl = (u: URL) => u.protocol === 'https:' && u.hostname === IMAGE_HOST && !u.port && !u.username && !u.password;
+// A link the server signed came from an Amazon search result; it must still be on Amazon's image servers.
+const AMAZON_IMAGES = /^(m\.media-amazon\.com|images-(na|eu|fe)\.ssl-images-amazon\.com)$/i;
+const amazonUrl = (u: URL) => u.protocol === 'https:' && !u.port && !u.username && !u.password && AMAZON_IMAGES.test(u.hostname);
+const allowed = (u: URL, signed: boolean) => imageUrl(u) || (signed && amazonUrl(u));
 const refused = () => new HttpError(502, 'Could not get that photo. Try another, or upload your own.');
 
-// Only the wikis' own image server is fetched, also after a redirect, so this cannot be used to reach anything else.
-export async function fetchPhoto(raw: string) {
+// Only the wikis' image server, or an Amazon image link this server found and signed, is fetched (also after a redirect), so this cannot reach anything else.
+export async function fetchPhoto(raw: string, signed = false) {
   let u: URL;
   try { u = new URL(raw); } catch { throw new HttpError(400, 'Not a photo link'); }
-  if (!imageUrl(u)) throw new HttpError(400, 'Photos can only come from the diecast wikis');
+  if (!allowed(u, signed)) throw new HttpError(400, 'Not a photo link found by Astryx');
   const signal = AbortSignal.timeout(6000);
   let res = await fetch(u, { headers: { 'user-agent': UA, accept: IMAGE_TYPES.join(',') }, redirect: 'manual', signal });
   for (let hop = 0; hop < 3 && res.status >= 300 && res.status < 400; hop++) {
@@ -214,10 +298,11 @@ export async function fetchPhoto(raw: string) {
     await res.body?.cancel();
     if (!next) throw refused();
     u = new URL(next, u);
-    if (!imageUrl(u)) throw refused();
+    if (!allowed(u, signed)) throw refused();
     res = await fetch(u, { headers: { 'user-agent': UA, accept: IMAGE_TYPES.join(',') }, redirect: 'manual', signal });
   }
-  const type = lower(res.headers.get('content-type')).split(';')[0].trim();
+  const said = lower(res.headers.get('content-type')).split(';')[0].trim();
+  const type = said === 'image/jpg' ? 'image/jpeg' : said;
   if (!res.ok || !IMAGE_TYPES.includes(type)) { await res.body?.cancel(); throw refused(); }
   const tooBig = () => new HttpError(413, 'That photo is too big. Try another.');
   if (Number(res.headers.get('content-length')) > MAX_PHOTO) { await res.body?.cancel(); throw tooBig(); }
@@ -235,4 +320,18 @@ export async function fetchPhoto(raw: string) {
   let at = 0;
   for (const p of parts) { data.set(p, at); at += p.byteLength; }
   return { data, type };
+}
+
+// SerpApi's own count of this month's searches; asking it costs no search. Only numbers are kept from its answer.
+export async function serpAccount() {
+  const key = process.env.SERPAPI_KEY;
+  if (!key) return null;
+  const res = await fetch(`https://serpapi.com/account.json?api_key=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(4000) });
+  const d: any = await res.json().catch(() => null);
+  if (!res.ok || !d || d.error) throw new Error(`SerpApi ${res.status}: ${String(d?.error ?? '').slice(0, 200)}`);
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  return {
+    plan: typeof d.plan_name === 'string' ? d.plan_name.slice(0, 40) : null,
+    perMonth: n(d.searches_per_month), used: n(d.this_month_usage), left: n(d.total_searches_left) ?? n(d.plan_searches_left),
+  };
 }

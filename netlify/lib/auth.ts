@@ -22,6 +22,10 @@ function same(a: string, b: string) {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
+// A photo link the server found itself, so the photo fetcher may open it.
+export const signLink = (url: string) => sign(`photo:${url}`).slice(0, 22);
+export const linkSigned = (url: string, sig: string) => !!sig && same(signLink(url), sig);
+
 // session_v goes up when a PIN changes, which ends every older login.
 export function makeSession(userId: number, version: number): string {
   const body = `${userId}.${version}.${Date.now() + SESSION_DAYS * 864e5}`;

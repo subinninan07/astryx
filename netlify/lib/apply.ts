@@ -3,8 +3,9 @@ import { sql, getLimits, istToday, istTime } from './db';
 import { HttpError, type User } from './auth';
 import { readEntry, type Action, type Reading, type VoiceNote } from './ai';
 import { describe, type Ask } from './verify';
-import { addDays, billDates, carScore, isDay, matchName, withBone, GYM_MAX_STAY } from './util';
+import { addDays, carScore, isDay, matchName, withBone, GYM_MAX_STAY } from './util';
 import { normBrand, normSeries } from '../../src/diecast';
+import { dueBetween, payingFor } from '../../src/bills';
 
 const rupee = (v: number) => '₹' + Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const r1 = (v: unknown) => Math.round(Number(v ?? 0) * 10) / 10;
@@ -15,26 +16,30 @@ const carYear = (y: unknown) => (Number.isInteger(y) && (y as number) >= 1950 &&
 // Which section each kind of voice entry needs; the admin turns sections on per user.
 const NEEDS: Record<string, string> = {
   expense: 'expenses', food: 'food', food_repeat: 'food', diecast_add: 'diecast', diecast_want: 'diecast', diecast_check: 'diecast', gym: 'gym', weight: 'gym',
+  bill_paid: 'bills',
 };
 export const SECTION_NAMES: Record<string, string> = { expenses: 'Money', bills: 'Bills', food: 'Food', gym: 'Gym', diecast: 'Diecast' };
 
 type Made =
   | { t: 'expenses' | 'foods' | 'cars'; id: number }
   | { t: 'wish'; id: number }
+  | { t: 'paid'; id: number; prev: string | null; none: boolean }
   | { t: 'gym' | 'weight'; day: string; prev: boolean | number | null };
 type Counts = { saved: number; review: number; unsupported: number };
 type Pending = Ask & { line: string };
 
 async function context(user: User) {
-  const [cats, accs, mine, past] = await Promise.all([
+  const [cats, accs, mine, past, bills] = await Promise.all([
     sql`SELECT id, name FROM categories WHERE user_id = ${user.id}`,
     sql`SELECT id, name FROM accounts WHERE user_id = ${user.id}`,
     sql`SELECT * FROM my_foods WHERE user_id = ${user.id}`,
     // The category each item went into last time, so a disagreement on category follows the user's own books.
     sql`SELECT DISTINCT ON (lower(e.item)) lower(e.item) AS item, c.name FROM expenses e JOIN categories c ON c.id = e.category_id
         WHERE e.user_id = ${user.id} ORDER BY lower(e.item), e.id DESC LIMIT 500`,
+    sql`SELECT id, item AS name FROM recurring WHERE user_id = ${user.id} AND active ORDER BY id`,
   ]);
-  return { cats, accs, mine, past: Object.fromEntries(past.map((p: any) => [p.item, p.name])) } as { cats: any[]; accs: any[]; mine: any[]; past: Record<string, string> };
+  return { cats, accs, mine, bills, past: Object.fromEntries(past.map((p: any) => [p.item, p.name])) } as
+    { cats: any[]; accs: any[]; mine: any[]; bills: any[]; past: Record<string, string> };
 }
 
 export async function findCars(userId: number, name: string, wanted = false) {
@@ -71,14 +76,13 @@ const statusOf = (c: Counts, asks: number) =>
 const askLine = (q: Ask) =>
   q.options.length === 1 ? `Check: did you mean ${q.options[0].label}? Open Astryx to answer.` : `Check: ${q.options.map((o) => o.label).join(' or ')}? Open Astryx to pick.`;
 
-const AI_NAMES = { gemini: 'Gemini', groq: 'Groq' } as const;
 // Said when only one AI answered, so the entry is known to be less checked.
 function oneAI(m: Reading['models']) {
   const ok = (['gemini', 'groq'] as const).filter((k) => m[k] === 'ok');
   if (ok.length !== 1) return null;
   const other = ok[0] === 'gemini' ? 'groq' : 'gemini';
   if (m[other] === 'not set up') return null;
-  return `Checked by ${AI_NAMES[ok[0]]} only, as ${AI_NAMES[other]} did not answer. Check it in Astryx.`;
+  return 'Checked by one AI only, as the other did not answer. Check it in Astryx.';
 }
 
 // The same words saved again within two minutes (a double tap, or the Shortcut sending twice) are not saved twice.
@@ -169,6 +173,8 @@ async function applyAction(env: Env, a: Action): Promise<{ line: string; made: M
     const brand = normBrand(a.car_brand) ?? 'Hot Wheels';
     const series = normSeries(a.car_series);
     const year = carYear(a.car_year);
+    // Only Hot Wheels cars have a series; one with none is a Mainline car.
+    const line = brand === 'Hot Wheels' ? series ?? 'Mainline' : null;
     const price = gotHow === 'bought' && a.amount != null && a.amount > 0 ? a.amount : null;
     // A car bought before Astryx keeps its price for the diecast total but stays out of this month's expenses.
     const toExpense = price != null && a.to_expense === true && has('expenses');
@@ -182,8 +188,9 @@ async function applyAction(env: Env, a: Action): Promise<{ line: string; made: M
     const priceNote = price == null ? '' : ` · ${rupee(price)}${toExpense ? ', added to expenses' : ', not added to expenses'}`;
     const wish = (await findCars(user.id, a.car_name, true)).find((c) => c.score >= 0.75);
     if (wish) {
+      // The wishlist car's own brand decides: a Hot Wheels one keeps its series unless another line is said.
       await sql`UPDATE cars SET wanted = FALSE, got_how = ${gotHow}, gift_from = ${a.gift_from ?? null}, price = ${price}, expense_id = ${expenseId},
-                to_expense = ${toExpense}, color = COALESCE(${a.car_color ?? null}, color), series = COALESCE(${series}, series),
+                to_expense = ${toExpense}, color = COALESCE(${a.car_color ?? null}, color), series = CASE WHEN COALESCE(brand, ${brand}) <> 'Hot Wheels' THEN series WHEN ${series}::text IS NULL OR ${series}::text = 'Mainline' THEN COALESCE(series, 'Mainline') ELSE ${series}::text END,
                 brand = COALESCE(brand, ${brand}), year = COALESCE(${year}, year), photo_wanted = (photo_v IS NULL)
                 WHERE id = ${wish.id} AND user_id = ${user.id}`;
       made.push({ t: 'wish', id: wish.id });
@@ -192,7 +199,7 @@ async function applyAction(env: Env, a: Action): Promise<{ line: string; made: M
     const dupes = await findCars(user.id, a.car_name);
     // The photo is looked up later by the checked casting name, not by the words heard.
     const [c] = await sql`INSERT INTO cars (user_id, name, brand, series, year, color, got_how, gift_from, price, to_expense, expense_id, photo_wanted)
-                          VALUES (${user.id}, ${a.car_name}, ${brand}, ${series}, ${year}, ${a.car_color ?? null},
+                          VALUES (${user.id}, ${a.car_name}, ${brand}, ${line}, ${year}, ${a.car_color ?? null},
                                   ${gotHow}, ${a.gift_from ?? null}, ${price}, ${toExpense}, ${expenseId}, TRUE) RETURNING id`;
     made.push({ t: 'cars', id: c.id });
     return {
@@ -203,12 +210,13 @@ async function applyAction(env: Env, a: Action): Promise<{ line: string; made: M
   }
 
   if (a.intent === 'diecast_want' && a.car_name) {
+    const wantBrand = normBrand(a.car_brand) ?? 'Hot Wheels';
     const owned = await findCars(user.id, a.car_name);
     const listed = await findCars(user.id, a.car_name, true);
     if (owned.length) return { line: `You already have it: ${owned.slice(0, 2).map(describeCar).join('; ')}`, made, kind: 'saved' };
     if (listed.length) return { line: `Already on your wishlist: ${listed[0].name}`, made, kind: 'saved' };
     const [c] = await sql`INSERT INTO cars (user_id, name, brand, series, year, color, wanted, photo_wanted)
-                          VALUES (${user.id}, ${a.car_name}, ${normBrand(a.car_brand) ?? 'Hot Wheels'}, ${normSeries(a.car_series)},
+                          VALUES (${user.id}, ${a.car_name}, ${wantBrand}, ${wantBrand === 'Hot Wheels' ? normSeries(a.car_series) ?? 'Mainline' : null},
                                   ${carYear(a.car_year)}, ${a.car_color ?? null}, TRUE, TRUE) RETURNING id`;
     made.push({ t: 'cars', id: c.id });
     return { line: `Added to wishlist: ${a.car_name}`, made, kind: 'saved' };
@@ -222,6 +230,18 @@ async function applyAction(env: Env, a: Action): Promise<{ line: string; made: M
         (listed.length ? ` It's on your wishlist.` : ''),
       made, kind: 'saved',
     };
+  }
+
+  // "I paid Netflix": no more reminders for that due date. The expense, if any, is added on the due date by the bill itself.
+  if (a.intent === 'bill_paid' && a.item) {
+    const hit = matchName(ctx.bills, a.item) ?? ctx.bills.map((b) => ({ ...b, s: carScore(a.item!, b.name) })).filter((b) => b.s >= 0.5).sort((x, y) => y.s - x.s)[0];
+    if (!hit) return { line: `No bill named "${a.item}" in Bills`, made, kind: 'review' };
+    const [b] = await sql`SELECT * FROM recurring WHERE id = ${hit.id} AND user_id = ${user.id}`;
+    const due = payingFor(b, today);
+    await sql`UPDATE recurring SET paid_for = ${due}, paid_none = FALSE WHERE id = ${b.id}`;
+    made.push({ t: 'paid', id: b.id, prev: b.paid_for ?? null, none: !!b.paid_none });
+    const when = due ? new Date(due + 'T12:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '';
+    return { line: `Marked paid: ${b.item}${when ? ` (due ${when})` : ''}. No more reminders for it this time.`, made, kind: 'saved' };
   }
 
   if (a.intent === 'gym') {
@@ -269,6 +289,7 @@ export async function handleSentence(user: User, text: string, source: 'voice' |
     categories: ctx.cats.map((c) => c.name),
     accounts: ctx.accs.map((a) => a.name),
     myFoods: ctx.mine.map((m) => m.name),
+    bills: ctx.bills.map((b) => b.name),
   };
   let reading: Reading;
   try {
@@ -392,6 +413,7 @@ async function undoMade(user: User, made: Made[]) {
     else if (m.t === 'expenses') await sql`DELETE FROM expenses WHERE id = ${m.id} AND user_id = ${user.id}`;
     else if (m.t === 'foods') await sql`DELETE FROM foods WHERE id = ${m.id} AND user_id = ${user.id}`;
     else if (m.t === 'wish') await sql`UPDATE cars SET wanted = TRUE, price = NULL, expense_id = NULL, to_expense = FALSE WHERE id = ${m.id} AND user_id = ${user.id}`;
+    else if (m.t === 'paid') await sql`UPDATE recurring SET paid_for = ${m.prev}, paid_none = ${m.none} WHERE id = ${m.id} AND user_id = ${user.id}`;
     else if (m.t === 'gym') {
       if (m.prev == null) await sql`DELETE FROM gym_days WHERE user_id = ${user.id} AND day = ${m.day}`;
       else await sql`UPDATE gym_days SET went = ${m.prev as boolean} WHERE user_id = ${user.id} AND day = ${m.day}`;
@@ -494,16 +516,14 @@ export async function estimateFood(user: User, name: string, qty: number, starte
 export async function runBills(user: User) {
   if (!user.sections.includes('bills') || !user.sections.includes('expenses')) return;
   const today = istToday();
-  const bills = await sql`SELECT * FROM recurring WHERE user_id = ${user.id} AND active AND add_expense AND amount IS NOT NULL AND (last_month IS NULL OR last_month < ${today.slice(0, 7)})`;
+  const bills = await sql`SELECT * FROM recurring WHERE user_id = ${user.id} AND active AND add_expense AND amount IS NOT NULL AND card_id IS NULL
+                            AND (last_on IS NULL OR last_on < ${today})`;
   for (const b of bills) {
-    const dates = billDates(Number(b.day), b.last_month, today);
-    if (!dates.length) continue;
-    const claimed = await sql`UPDATE recurring SET last_month = ${dates[dates.length - 1].slice(0, 7)}
-                              WHERE id = ${b.id} AND last_month IS NOT DISTINCT FROM ${b.last_month} RETURNING id`;
-    if (!claimed.length) continue;
-    for (const d of dates) {
-      await sql`INSERT INTO expenses (user_id, item, amount, category_id, account_id, spent_on, source)
-                VALUES (${user.id}, ${b.item}, ${b.amount}, ${b.category_id}, ${b.account_id}, ${d}, 'bill')`;
-    }
+    const dates = dueBetween(b, b.last_on ?? addDays(`${today.slice(0, 7)}-01`, -1), today);
+    // Claimed first, so two requests at the same moment do not both add them.
+    const claimed = await sql`UPDATE recurring SET last_on = ${today} WHERE id = ${b.id} AND last_on IS NOT DISTINCT FROM ${b.last_on} RETURNING id`;
+    if (!claimed.length || !dates.length) continue;
+    await sql`INSERT INTO expenses (user_id, item, amount, category_id, account_id, spent_on, source)
+              SELECT ${user.id}, ${b.item}, ${b.amount}, ${b.category_id}, ${b.account_id}, d, 'bill' FROM unnest(${dates}::date[]) AS d`;
   }
 }

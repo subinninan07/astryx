@@ -168,6 +168,7 @@ export function describe(a: Action): string {
     }
     case 'gym': return `${a.went === false ? 'Skipped the gym' : 'Went to the gym'}${day}`;
     case 'weight': return `${a.kg} kg${day}`;
+    case 'bill_paid': return `Paid: ${a.item}`;
     default: return a.text ?? 'Something else';
   }
 }
@@ -259,6 +260,7 @@ const FIELDS: Record<string, Field[]> = {
   gym: [F('went', (x, y) => (x !== false) === (y !== false), (va, vb, a, b, ev, n) => cues([[SKIP_GYM, false], [WENT_GYM, true]])(va !== false, vb !== false, a, b, ev, n)),
     F('date', eqStr, dateRule)],
   weight: [F('kg', (x, y) => eqNum(x, y, 0.2), weightRule), F('date', eqStr, dateRule)],
+  bill_paid: [F('item', (x, y) => nameScore(x, y) >= 0.6, nameRule)],
 };
 
 // A price no one said is dropped: an AI must never guess money.
@@ -382,14 +384,20 @@ function dropCarExpenses(list: Action[], all: Action[]) {
     (nameScore(a.item, c.car_name) >= 0.5 || /diecast|hot ?wheels|matchbox|model car|toy car/i.test(a.item ?? '')))));
 }
 
+// A bill paid is not also a new expense: the bill adds its own on its due date.
+function dropBillExpenses(list: Action[], all: Action[]) {
+  const paid = all.filter((a) => a.intent === 'bill_paid');
+  return list.filter((a) => !(a.intent === 'expense' && paid.some((p) => nameScore(a.item, p.item) >= 0.5)));
+}
+
 // ---------- the whole answer ----------
 
 // a = the main AI's actions (Gemini), b = the checker's (Groq); null when that AI did not answer.
 export function verify(a: Action[] | null, b: Action[] | null, ev: Evidence): Verdict {
   const nums = new Set(ev.texts.flatMap((t) => [...numbersIn(t)]));
   const all = [...(a ?? []), ...(b ?? [])];
-  const A = dropCarExpenses((a ?? []).map((x) => tidyFood({ ...x }, ev)), all);
-  const B = dropCarExpenses((b ?? []).map((x) => tidyFood({ ...x }, ev)), all);
+  const A = dropBillExpenses(dropCarExpenses((a ?? []).map((x) => tidyFood({ ...x }, ev)), all), all);
+  const B = dropBillExpenses(dropCarExpenses((b ?? []).map((x) => tidyFood({ ...x }, ev)), all), all);
   const out: Verdict = { save: [], asks: [], info: [] };
   const ask = (q: Omit<Ask, 'n'>) => out.asks.push({ n: out.asks.length, ...q });
   const both = a != null && b != null;

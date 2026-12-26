@@ -12,15 +12,20 @@ export default function AssignAccount({ onClose }: { onClose: () => void }) {
   const e = list[i];
   if (!e) return null;
 
-  const done = async () => { onClose(); await reload(); };
+  // Each one is asked once: closing marks the rest as asked, and they show as "Paid from: ?" until set in Money.
+  const close = async (from: number) => {
+    onClose();
+    const rest = list.slice(from).map((x) => x.id);
+    if (rest.length) await api('accounts-asked', 'POST', { ids: rest }).catch(() => {});
+    await reload();
+  };
   const next = async (save: boolean) => {
     setBusy(true);
     try {
-      // Skipped ones are not asked again; they stay Unassigned and still count.
       await api(`expenses/${e.id}`, 'PATCH', save && pick ? { account_id: pick } : { skip_account: true });
       setPick(null);
       if (i + 1 < list.length) setI(i + 1);
-      else await done();
+      else await close(i + 1);
     } finally { setBusy(false); }
   };
 
@@ -36,7 +41,7 @@ export default function AssignAccount({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Sheet onClose={done}>
+    <Sheet onClose={() => close(i)}>
       <div className="between"><h2>Which account paid?</h2><span className="s13 dim">{i + 1} of {list.length}</span></div>
       <div className="card row" style={{ background: 'var(--card2)' }}>
         <div className="grow"><b>{e.item}</b><div className="small dim">{dayOf(e.spent_on)}</div></div>
@@ -49,8 +54,8 @@ export default function AssignAccount({ onClose }: { onClose: () => void }) {
         <button className="ghost grow" disabled={busy} onClick={() => next(false)}>Skip</button>
         <button className="grow" style={{ flex: 2 }} disabled={!pick || busy} onClick={() => next(true)}>Save &amp; next</button>
       </div>
-      <div className="small dim" style={{ textAlign: 'center' }}>Skipped ones stay as <b>Unassigned</b> and are not asked again. The money still counts in your totals. You can set them later in Money.</div>
-      <button className="link" onClick={done}>Ask me later</button>
+      <div className="small dim" style={{ textAlign: 'center' }}>You're asked about each one only once. Skipped or closed ones show as <b>Paid from: ?</b> and still count in your totals. Set them any time in Money.</div>
+      <button className="link" onClick={() => close(i)}>Close</button>
     </Sheet>
   );
 }

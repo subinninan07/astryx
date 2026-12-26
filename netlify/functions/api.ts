@@ -8,18 +8,19 @@ import {
 import { sql, ensureSchema, getLimits, getSetting, setSetting, DEFAULT_CATEGORIES, SECTIONS, quotaDay, istToday } from '../lib/db';
 import {
   HttpError, makeSession, userFromRequest, userFromVoiceKey, requireAdmin,
-  hashKey, newVoiceKey, photoSig, checkPhotoSig, gymSig, checkGymSig, USER_COLS, type User,
+  hashKey, newVoiceKey, photoSig, checkPhotoSig, gymSig, checkGymSig, signLink, linkSigned, USER_COLS, type User,
 } from '../lib/auth';
 import { handleSentence, undoHistory, retryHistory, answerHistory, syncCarExpense, runBills, gymAuto, estimateFood, SECTION_NAMES } from '../lib/apply';
 import { normBrand, normSeries } from '../../src/diecast';
-import { voiceNoteType } from '../lib/ai';
-import { findPhotos, fetchPhoto } from '../lib/photos';
+import { BILL_KINDS, payingFor } from '../../src/bills';
+import { voiceNoteType, testAI, fixCar, pickCategory } from '../lib/ai';
+import { findPhotos, fetchPhoto, serpAccount } from '../lib/photos';
 
 // Netlify refuses request bodies over 6 MB; a minute of normal-quality recording is far smaller.
 const MAX_VOICE_NOTE = 4 * 1024 * 1024;
 import { monthSummary } from '../lib/summary';
 import { sendPush, pushReady } from '../lib/push';
-import { addMonths, billStartMonth, isDay, isMonth, resetTimeIST, GYM_HOLD } from '../lib/util';
+import { addMonths, isDay, isMonth, resetTimeIST, GYM_HOLD } from '../lib/util';
 
 export const config = { path: '/api/*' };
 
@@ -60,7 +61,7 @@ const TABLES: Record<string, string[]> = {
   cars: ['name', 'brand', 'series', 'year', 'color', 'got_how', 'gift_from', 'price', 'wanted', 'to_expense', 'photo_wanted'],
   categories: ['name', 'color', 'budget'],
   accounts: ['kind', 'name'],
-  recurring: ['item', 'amount', 'category_id', 'account_id', 'day', 'active', 'remind', 'add_expense'],
+  recurring: ['item', 'amount', 'category_id', 'account_id', 'day', 'active', 'remind', 'add_expense', 'kind', 'auto_pay', 'every', 'every_n', 'weekday', 'start_month', 'card_id', 'bill_day'],
 };
 // Rows of these tables belong to one section; a user without it cannot change them.
 const TABLE_SECTION: Record<string, string> = { expenses: 'expenses', foods: 'food', my_foods: 'food', cars: 'diecast', recurring: 'bills' };
@@ -68,8 +69,9 @@ const REQUIRED: Record<string, string[]> = {
   expenses: ['item', 'spent_on'], foods: ['name', 'eaten_on'], my_foods: ['name'], cars: ['name'],
   categories: ['name'], accounts: ['kind', 'name'], recurring: ['item', 'day'],
 };
-const NUMS = new Set(['amount', 'qty', 'grams', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar', 'budget', 'price', 'year', 'day', 'category_id', 'account_id']);
-const BOOLS = new Set(['skip_account', 'wanted', 'active', 'to_expense', 'remind', 'add_expense', 'photo_wanted']);
+const NUMS = new Set(['amount', 'qty', 'grams', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'sugar', 'budget', 'price', 'year', 'day', 'category_id', 'account_id',
+  'every_n', 'weekday', 'card_id', 'bill_day']);
+const BOOLS = new Set(['skip_account', 'wanted', 'active', 'to_expense', 'remind', 'add_expense', 'photo_wanted', 'auto_pay']);
 const DATES = new Set(['spent_on', 'eaten_on']);
 const CHOICES: Record<string, string[]> = {
   got_how: ['bought', 'gift', 'other'],
@@ -111,9 +113,25 @@ async function checkRow(user: User, table: string, cols: string[], vals: any[], 
     const r = await sql`SELECT 1 FROM accounts WHERE id = ${val('account_id')} AND user_id = ${user.id}`;
     if (!r.length) throw new HttpError(400, 'Unknown account');
   }
+  // A credit card has one bill of its own.
+  if (table === 'recurring' && cols.includes('card_id') && val('card_id') != null) {
+    const r = await sql`SELECT 1 FROM accounts WHERE id = ${val('card_id')} AND user_id = ${user.id} AND kind = 'card'`;
+    if (!r.length) throw new HttpError(400, 'Unknown credit card');
+    if (creating && (await sql`SELECT 1 FROM recurring WHERE card_id = ${val('card_id')}`).length) throw new HttpError(400, 'This card already has its bill in Bills');
+  }
 }
 
+const whole = (v: unknown, lo: number, hi: number) => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
 function checkBill(b: any) {
+  const every = b.every ?? 'month';
+  if (!['day', 'week', 'month'].includes(every)) throw new HttpError(400, 'Unknown frequency');
+  if (!whole(Number(b.every_n ?? 1), 1, 12)) throw new HttpError(400, 'Every 1 to 12 months');
+  if (every === 'week' && !whole(b.weekday, 0, 6)) throw new HttpError(400, 'Pick the day of the week');
+  if (b.start_month != null && !isMonth(b.start_month)) throw new HttpError(400, 'That month is not valid');
+  if (b.kind != null && !BILL_KINDS.includes(b.kind)) throw new HttpError(400, 'Unknown bill type');
+  if (b.bill_day != null && !whole(b.bill_day, 1, 31)) throw new HttpError(400, 'Bill day must be 1 to 31');
+  // Card spends are already expenses, so paying the card bill is not added again.
+  if (b.card_id != null && b.add_expense) throw new HttpError(400, 'A card bill is not added to expenses: its spends already are');
   if (b.add_expense && !(Number(b.amount) > 0)) throw new HttpError(400, 'Add the amount, or turn off "Add to my expenses"');
 }
 
@@ -137,6 +155,15 @@ const photoUrl = (uid: number, c: any) =>
   c.photo_v ? `/api/car-photo/${c.id}?u=${uid}&v=${c.photo_v}&s=${photoSig(uid, c.id, c.photo_v)}` : null;
 
 const monthRange = (month: string) => [`${month}-01`, `${addMonths(month, 1)}-01`];
+
+// Changes when something is saved from outside the app: a voice entry, an answer, the gym check-in.
+async function stampOf(uid: number) {
+  const [s] = await sql`SELECT (SELECT COALESCE(MAX(id), 0) FROM history WHERE user_id = ${uid}) AS h,
+                               (SELECT COUNT(*) FROM history WHERE user_id = ${uid} AND status = 'ask') AS q,
+                               (SELECT COUNT(*) FROM gym_days WHERE user_id = ${uid} AND went) AS g,
+                               (SELECT gym_arrived_at FROM users WHERE id = ${uid}) AS a`;
+  return `${s.h}.${s.q}.${s.g}.${s.a ? new Date(s.a).getTime() : 0}`;
+}
 
 const gymLink = (origin: string, uid: number, v: number, event: 'arrive' | 'leave') =>
   `${origin}/api/gym-auto/${event}?u=${uid}&v=${v}&s=${gymSig(uid, v)}`;
@@ -298,6 +325,8 @@ async function route(req: Request): Promise<Response> {
     await sql`UPDATE users SET gym_link_v = gym_link_v + 1, gym_arrived_at = NULL WHERE id = ${uid}`;
     return json({ ok: true });
   }
+  // An open app asks this every few seconds; when it changes, something was saved from outside the app (a voice entry, the gym check-in).
+  if (p0 === 'stamp' && m === 'GET') return json({ stamp: await stampOf(uid) });
   if (p0 === 'me' && m === 'PATCH') {
     const allowed = ['goals', 'gym_days', 'gym_time', 'total_budget', 'setup_done'];
     const cols = allowed.filter((c) => body[c] !== undefined);
@@ -323,9 +352,11 @@ async function route(req: Request): Promise<Response> {
     const today = istToday();
     const month = isMonth(q('month')) ? q('month') : today.slice(0, 7);
     const [from, to] = monthRange(month);
+    // Taken before the data is read: a change saved meanwhile then causes one more reload, never a missed one.
+    const stamp = await stampOf(uid);
     const [expenses, categories, accounts, foods, myFoods, cars, gym, history, unassigned, recurring, weights] = await Promise.all([
       sql`SELECT * FROM expenses WHERE user_id = ${uid} AND spent_on >= ${from}::date AND spent_on < ${to}::date ORDER BY spent_on DESC, id DESC`,
-      sql`SELECT * FROM categories WHERE user_id = ${uid} ORDER BY id`,
+      sql`SELECT * FROM categories WHERE user_id = ${uid} ORDER BY (name = 'Other'), id`,
       sql`SELECT * FROM accounts WHERE user_id = ${uid} ORDER BY kind, id`,
       sql`SELECT * FROM foods WHERE user_id = ${uid} AND eaten_on > ${today}::date - 8 ORDER BY eaten_on DESC, id DESC`,
       sql`SELECT * FROM my_foods WHERE user_id = ${uid} ORDER BY name`,
@@ -337,9 +368,40 @@ async function route(req: Request): Promise<Response> {
       sql`SELECT to_char(day, 'YYYY-MM-DD') AS day, kg::float AS kg FROM weights WHERE user_id = ${uid} AND day > ${today}::date - 400 ORDER BY day`,
     ]);
     return json({
-      month, expenses, categories, accounts, foods, myFoods, gym, history, unassigned, recurring, weights,
+      stamp, month, expenses, categories, accounts, foods, myFoods, gym, history, unassigned, recurring, weights,
       cars: cars.map((c) => ({ ...c, photo_url: photoUrl(uid, c) })),
     });
+  }
+  // Each day's protein and calories in a month, for the Food calendar.
+  // Paid (or, for a card, no bill this month): no more reminders for that due date. paid = false takes it back.
+  if (p0 === 'bill-paid' && m === 'POST') {
+    needs('bills');
+    const [b] = await sql`SELECT * FROM recurring WHERE id = ${Number(body.id) || 0} AND user_id = ${uid}`;
+    if (!b) throw new HttpError(404, 'That bill is not there any more');
+    const due = body.paid === false ? null : payingFor(b, istToday());
+    const none = due != null && body.none === true && b.card_id != null;
+    await sql`UPDATE recurring SET paid_for = ${due}, paid_none = ${none} WHERE id = ${b.id}`;
+    return json({ paid_for: due, paid_none: none });
+  }
+  if (p0 === 'food-days' && m === 'GET') {
+    needs('food');
+    const month = isMonth(q('month')) ? q('month') : istToday().slice(0, 7);
+    const [from, to] = monthRange(month);
+    return json(await sql`SELECT to_char(eaten_on, 'YYYY-MM-DD') AS day, SUM(protein)::float AS protein, SUM(calories)::float AS calories
+                         FROM foods WHERE user_id = ${uid} AND eaten_on >= ${from}::date AND eaten_on < ${to}::date GROUP BY 1 ORDER BY 1`);
+  }
+  // A spend typed by hand with "AI picks": the category this item went into last time (not Other), else the AI's pick, else Other.
+  if (p0 === 'expense-category' && m === 'POST') {
+    needs('expenses');
+    const item = String(body.item ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!item) throw new HttpError(400, 'Type the item first');
+    const [past] = await sql`SELECT c.id, c.name FROM expenses e JOIN categories c ON c.id = e.category_id
+                            WHERE e.user_id = ${uid} AND lower(e.item) = lower(${item}) AND c.name <> 'Other' ORDER BY e.id DESC LIMIT 1`;
+    if (past) return json({ category_id: past.id, name: past.name, from: 'past' });
+    const cats = await sql`SELECT id, name FROM categories WHERE user_id = ${uid} ORDER BY (name = 'Other'), id`;
+    const name = await pickCategory(user, item, cats.map((c) => c.name));
+    const hit = cats.find((c) => c.name === name) ?? cats.find((c) => c.name === 'Other');
+    return json({ category_id: hit?.id ?? null, name: hit?.name ?? null, from: name ? 'ai' : 'none' });
   }
   if (p0 === 'foods-on' && m === 'GET') {
     if (!isDay(q('day'))) throw new HttpError(400, 'That date is not valid');
@@ -460,18 +522,41 @@ async function route(req: Request): Promise<Response> {
       return json({ ok: true });
     }
   }
+  if (p0 === 'diecast-fix' && m === 'POST') {
+    needs('diecast');
+    const name = String(body.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!name) throw new HttpError(400, 'Type the model name first');
+    return json(await fixCar(user, { name, brand: normBrand(body.brand), series: normSeries(body.series) }));
+  }
+  // The "Which account paid?" sheet asks about each expense once; closing it counts as asked. They can still be set in Money.
+  if (p0 === 'accounts-asked' && m === 'POST') {
+    needs('expenses');
+    const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter((n: number) => Number.isInteger(n) && n > 0).slice(0, 50);
+    if (ids.length) await sql`UPDATE expenses SET skip_account = TRUE WHERE user_id = ${uid} AND account_id IS NULL AND id = ANY(${ids}::int[])`;
+    return json({ ok: true });
+  }
   if (p0 === 'photo-search' && m === 'GET') {
     needs('diecast');
     const name = q('name').trim().slice(0, 120);
     if (!name) throw new HttpError(400, 'Type the model name first');
     const year = Number(q('year'));
     const r = await findPhotos({ name, brand: normBrand(q('brand')), series: q('series').slice(0, 60) || null, year: year >= 1950 && year <= 2100 ? year : null, color: q('color').slice(0, 40) || null })
-      .catch((e) => { console.error('photo search', e?.message ?? e); throw new HttpError(502, 'Could not reach the diecast wiki. Try again, or upload your own photo.'); });
-    return json(r);
+      .catch((e) => { console.error('photo search', e?.message ?? e); throw new HttpError(502, 'Could not search for photos right now. Try again, or upload your own photo.'); });
+    const g = r.amazon ? 1 : 0;
+    await sql.transaction([
+      sql`INSERT INTO ai_usage (user_id, day, photos, amazon) VALUES (${uid}, ${quotaDay()}, 1, ${g})
+          ON CONFLICT (user_id, day) DO UPDATE SET photos = ai_usage.photos + 1, amazon = ai_usage.amazon + ${g}`,
+      ...(process.env.SERPAPI_KEY
+        ? [sql`INSERT INTO settings (key, value) VALUES ('photo_amazon', ${JSON.stringify({ ok: r.amazon, error: r.amazonError ?? null, at: new Date().toISOString() })}::jsonb)
+               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`]
+        : []),
+    ]).catch((e) => console.error('photo count', e?.message ?? e));
+    // Links are signed, so the photo fetcher opens only what this search found.
+    return json({ site: r.site, ...(r.retry ? { retry: true } : {}), photos: r.photos.map((p) => ({ ...p, sig: signLink(p.url), ...(p.thumb ? { tsig: signLink(p.thumb) } : {}) })) });
   }
   if (p0 === 'photo-fetch' && m === 'GET') {
     needs('diecast');
-    const { data, type } = await fetchPhoto(q('u'));
+    const { data, type } = await fetchPhoto(q('u'), linkSigned(q('u'), q('s')));
     return new Response(data, { headers: { 'content-type': type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, max-age=600' } });
   }
   if (p0 === 'cars' && p1 && p2 === 'photo') {
@@ -487,7 +572,7 @@ async function route(req: Request): Promise<Response> {
       }
       await photos().set(`${uid}/${car.id}`, buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer);
       // auto = picked online without the user looking, so the app asks them to check it.
-      const source = typeof body.source === 'string' && /^https:\/\/[a-z0-9.-]+\.fandom\.com\//.test(body.source) ? body.source.slice(0, 300) : null;
+      const source = typeof body.source === 'string' && /^https:\/\/([a-z0-9-]+\.fandom\.com|www\.amazon\.in)\/\S*$/.test(body.source) ? body.source.slice(0, 300) : null;
       const [r] = await sql`UPDATE cars SET photo_v = COALESCE(photo_v, 0) + 1, photo_wanted = FALSE, photo_auto = ${body.auto === true}, photo_source = ${source}
                             WHERE id = ${car.id} RETURNING id, photo_v`;
       return json({ photo_url: photoUrl(uid, r) });
@@ -505,14 +590,18 @@ async function route(req: Request): Promise<Response> {
     const id = Number(p1);
     if (TABLE_SECTION[table]) needs(TABLE_SECTION[table]);
     if (m === 'POST' && !p1) {
+      // Weekly and daily bills have no day of the month.
+      if (table === 'recurring' && body.day == null && (body.every === 'day' || body.every === 'week')) body.day = 1;
       const { cols, vals } = pick(table, body);
       await checkRow(user, table, cols, vals, true);
-      if (table === 'recurring') checkBill({ add_expense: true, ...Object.fromEntries(cols.map((c, i) => [c, vals[i]])) });
+      if (table === 'recurring') checkBill({ add_expense: !cols.includes('card_id') || vals[cols.indexOf('card_id')] == null, ...Object.fromEntries(cols.map((c, i) => [c, vals[i]])) });
       const extra: [string, unknown][] = [];
       if (table === 'categories') extra.push(['is_custom', true]);
       if (table === 'expenses' && vals[cols.indexOf('spent_on')] == null) extra.push(['spent_on', istToday()]);
       if (table === 'foods' && vals[cols.indexOf('eaten_on')] == null) extra.push(['eaten_on', istToday()]);
-      if (table === 'recurring') extra.push(['last_month', billStartMonth(Number(vals[cols.indexOf('day')]), istToday())]);
+      // A new bill is added to expenses from its next due date, so one already paid is not added twice.
+      if (table === 'recurring') extra.push(['last_on', istToday()], ...(cols.includes('start_month') ? [] : [['start_month', istToday().slice(0, 7)] as [string, unknown]]));
+      if (table === 'recurring' && !cols.includes('add_expense') && vals[cols.indexOf('card_id')] != null) extra.push(['add_expense', false]);
       const keep = cols.map((c, i) => [c, vals[i]] as [string, unknown]).filter(([c, v]) => !(DATES.has(c) && v == null));
       const all = [...keep, ...extra];
       const [row] = await sql.query(
@@ -534,9 +623,10 @@ async function route(req: Request): Promise<Response> {
         await sql.query(`UPDATE ${table} SET ${sets} WHERE id = $1 AND user_id = $2`, [id, uid, ...vals]);
       }
       if (table === 'cars') await syncCarExpense(user, id);
-      // A bill switched back on starts from its next day, so missed months are not added all at once.
-      if (next && next.active && next.add_expense && !(old.active && old.add_expense)) {
-        await sql`UPDATE recurring SET last_month = ${billStartMonth(Number(next.day), istToday())} WHERE id = ${id}`;
+      // A bill switched back on, or given new dates, starts from its next due date, so missed ones are not added all at once.
+      const moved = next && ['every', 'every_n', 'day', 'weekday', 'start_month'].some((k) => String(next[k]) !== String(old[k]));
+      if (next && next.active && next.add_expense && (!(old.active && old.add_expense) || moved)) {
+        await sql`UPDATE recurring SET last_on = ${istToday()} WHERE id = ${id}`;
       }
       return json({ ok: true });
     }
@@ -580,10 +670,39 @@ async function route(req: Request): Promise<Response> {
                               FROM users u LEFT JOIN ai_usage a ON a.user_id = u.id AND a.day = ${day} ORDER BY u.id`;
       const total = users.reduce((s, u) => s + Number(u.calls), 0);
       const [b] = await sql`SELECT COALESCE(SUM(backup),0)::int AS n FROM ai_usage WHERE day = ${quotaDay()}`;
+      // Each service: requests today and this month, and the limits the service itself gave.
+      const [s] = await sql`SELECT
+          COALESCE(SUM(gemini) FILTER (WHERE day = ${day}), 0)::int AS gemini_d, COALESCE(SUM(gemini), 0)::int AS gemini_m,
+          COALESCE(SUM(groq) FILTER (WHERE day = ${day}), 0)::int AS groq_d, COALESCE(SUM(groq), 0)::int AS groq_m,
+          COALESCE(SUM(whisper) FILTER (WHERE day = ${day}), 0)::int AS whisper_d, COALESCE(SUM(whisper), 0)::int AS whisper_m,
+          COALESCE(SUM(photos) FILTER (WHERE day = ${day}), 0)::int AS photos_d, COALESCE(SUM(photos), 0)::int AS photos_m,
+          COALESCE(SUM(amazon) FILTER (WHERE day = ${day}), 0)::int AS amazon_d, COALESCE(SUM(amazon), 0)::int AS amazon_m
+        FROM ai_usage WHERE day >= date_trunc('month', ${day}::date)`;
+      const [said, photoAmazon, account] = await Promise.all([
+        getSetting<Record<string, any>>('service_limits', {}),
+        getSetting<any>('photo_amazon', null),
+        serpAccount().catch((e) => ({ error: String(e?.message ?? e).slice(0, 200) })),
+      ]);
+      const days = await sql`SELECT user_id, to_char(day, 'YYYY-MM-DD') AS day, calls, photos FROM ai_usage
+                             WHERE day > ${day}::date - 30 AND (calls > 0 OR photos > 0 OR gemini > 0 OR groq > 0) ORDER BY day DESC`;
       return json({
-        limits, users, total, shortcutLink: await getSetting<string>('shortcut_link', ''),
+        limits, users, total, days, shortcutLink: await getSetting<string>('shortcut_link', ''),
         backup: { on: !!process.env.GROQ_API_KEY, today: b.n },
+        services: {
+          gemini: { on: !!process.env.GEMINI_API_KEY, today: s.gemini_d, month: s.gemini_m, said: said.gemini ?? null },
+          groq: { on: !!process.env.GROQ_API_KEY, today: s.groq_d, month: s.groq_m, said: said.groq ?? null },
+          whisper: { on: !!process.env.GROQ_API_KEY, today: s.whisper_d, month: s.whisper_m, said: said.whisper ?? null },
+          amazon: { on: !!process.env.SERPAPI_KEY, today: s.amazon_d, month: s.amazon_m, account, last: photoAmazon },
+          photos: { today: s.photos_d, month: s.photos_m },
+        },
       });
+    }
+    if (p1 === 'test' && (p2 === 'gemini' || p2 === 'groq') && m === 'POST') return json(await testAI(uid, p2));
+    if (p1 === 'test' && p2 === 'amazon' && m === 'POST') {
+      if (!process.env.SERPAPI_KEY) return json({ ok: false, error: 'SERPAPI_KEY is not set in Netlify' });
+      const start = Date.now();
+      try { const account = await serpAccount(); return json({ ok: true, ms: Date.now() - start, account }); }
+      catch (e: any) { return json({ ok: false, ms: Date.now() - start, error: String(e?.message ?? e).slice(0, 200) }); }
     }
     if (p1 === 'limits' && m === 'PATCH') {
       const next = { ...limits };

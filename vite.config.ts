@@ -22,7 +22,16 @@ export default defineConfig({
           { src: 'icon.svg', sizes: 'any', type: 'image/svg+xml' },
         ],
       },
-      workbox: { navigateFallbackDenylist: [/^\/api\//], importScripts: ['push-sw.js'] },
+      workbox: {
+        navigateFallbackDenylist: [/^\/api\//],
+        importScripts: ['push-sw.js'],
+        // A car photo is fetched once per phone and kept. A new photo has a new link, so it is fetched once too.
+        runtimeCaching: [{
+          urlPattern: ({ url }) => url.pathname.startsWith('/api/car-photo/'),
+          handler: 'CacheFirst',
+          options: { cacheName: 'car-photos', expiration: { maxEntries: 2000, maxAgeSeconds: 60 * 60 * 24 * 365 }, cacheableResponse: { statuses: [200] } },
+        }],
+      },
     }),
   ],
 });

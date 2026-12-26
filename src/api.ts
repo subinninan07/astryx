@@ -68,6 +68,12 @@ export async function download(path: string, filename: string) {
 export const rupee = (v: unknown) =>
   '₹' + Number(v ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
 
+// Short enough to sit under a date: ₹250, ₹1.2k, ₹1.5L.
+export const shortRupee = (v: number) => {
+  const one = (x: number) => String(Math.round(x * 10) / 10);
+  return v >= 1e5 ? `₹${one(v / 1e5)}L` : v >= 1e3 ? `₹${one(v / 1e3)}k` : `₹${Math.round(v)}`;
+};
+
 export const todayIST = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const clockIST = (iso: string) => new Date(iso).toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
@@ -103,7 +109,7 @@ export type Me = {
   gymLinks: { arrive: string; leave: string }; gymArrivedAt: string | null; gymMinutes: number;
 };
 export type Data = {
-  month: string; expenses: any[]; categories: any[]; accounts: any[]; foods: any[]; myFoods: any[];
+  stamp?: string; month: string; expenses: any[]; categories: any[]; accounts: any[]; foods: any[]; myFoods: any[];
   cars: any[]; gym: { day: string; went: boolean }[]; history: any[]; unassigned: any[];
   recurring: any[]; weights: { day: string; kg: number }[];
 };

@@ -6,10 +6,13 @@ import { Fab, Icon, Sheet } from '../ui';
 
 const words = (s: string) => s.toLowerCase().replace(/hot ?wheels?/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().split(' ').filter((w) => w.length > 1);
 const score = (q: string, name: string) => { const w = words(q); const n = words(name).join(' '); return w.length ? w.filter((x) => n.includes(x)).length / w.length : 0; };
-const isHunt = (c: any) => /treasure hunt/i.test(c.series ?? '');
+// Only Hot Wheels cars have a series.
+const seriesOf = (c: any) => ((c.brand ?? 'Hot Wheels') === 'Hot Wheels' ? c.series : null);
+const isHunt = (c: any) => /treasure hunt/i.test(seriesOf(c) ?? '');
 
-type Photo = { url: string; label: string; page: string; sure: boolean };
-type Found = { photos: Photo[]; site: string | null };
+type Photo = { url: string; thumb?: string; sig?: string; tsig?: string; label: string; page: string; sure: boolean };
+type Found = { photos: Photo[]; site: string | null; retry?: boolean };
+type Fix = { name: string; series: string | null };
 
 async function shrink(file: Blob): Promise<string> {
   const url = URL.createObjectURL(file);
@@ -29,8 +32,9 @@ async function shrink(file: Blob): Promise<string> {
 
 const searchQuery = (c: any) =>
   new URLSearchParams({ name: c.name ?? '', brand: c.brand ?? '', series: c.series ?? '', year: c.year ? String(c.year) : '', color: c.color ?? '' }).toString();
-// A photo from the diecast wiki, made into the same small JPEG as an uploaded one.
-const online = async (url: string) => shrink(await apiBlob(`photo-fetch?u=${encodeURIComponent(url)}`));
+// A photo found online, made into the same small JPEG as an uploaded one. When its site refuses the full photo, the small copy is used.
+const pull = (u: string, s?: string) => apiBlob(`photo-fetch?u=${encodeURIComponent(u)}${s ? `&s=${encodeURIComponent(s)}` : ''}`);
+const online = async (p: Photo) => shrink(await pull(p.url, p.sig).catch((e) => (p.thumb ? pull(p.thumb, p.tsig) : Promise.reject(e))));
 
 // Cars added by voice get a photo found by their checked name; the user can change it.
 function useAutoPhotos() {
@@ -48,8 +52,8 @@ function useAutoPhotos() {
         try {
           const r = await api<Found>(`photo-search?${searchQuery(c)}`);
           const p = r.photos.find((x) => x.sure);
-          if (p) await api(`cars/${c.id}/photo`, 'PUT', { data: await online(p.url), source: p.page, auto: true });
-          else await api(`cars/${c.id}`, 'PATCH', { photo_wanted: false });
+          if (p) await api(`cars/${c.id}/photo`, 'PUT', { data: await online(p), source: p.page, auto: true });
+          else if (!r.retry) await api(`cars/${c.id}`, 'PATCH', { photo_wanted: false });
           changed = true;
         } catch { /* tried again the next time the app opens */ }
         setFinding((f) => f.filter((x) => x !== c.id));
@@ -89,7 +93,7 @@ export default function Cars() {
             {matches.slice(0, 5).map((c) => (
               <button key={c.id} className="row" style={{ background: 'none', padding: 0, minHeight: 0, color: 'inherit', fontWeight: 400, textAlign: 'left' }} onClick={() => setEdit(c)}>
                 {c.photo_url && <img className="thumb" src={c.photo_url} alt="" />}
-                <span className="s13"><b style={{ color: 'var(--text)' }}>{c.name}</b> {[c.brand, c.series, c.color, c.year].filter(Boolean).join(' · ')} · {c.got_how}</span>
+                <span className="s13"><b style={{ color: 'var(--text)' }}>{c.name}</b> {[c.brand, seriesOf(c), c.color, c.year].filter(Boolean).join(' · ')} · {c.got_how}</span>
               </button>
             ))}
           </div>
@@ -118,8 +122,8 @@ export default function Cars() {
             <button key={c.id} className="gcard" onClick={() => setEdit(c)}>
               {c.photo_url ? <img src={c.photo_url} loading="lazy" alt="" /> : <span className="gph">{finding.includes(c.id) ? <span className="small dim">Finding photo…</span> : <Icon name="car" size={34} />}</span>}
               {(c.wanted || c.got_how === 'gift' || c.price) && <span className="gbadge">{c.wanted ? 'Want' : c.got_how === 'gift' ? 'Gift' : rupee(c.price)}</span>}
-              {isHunt(c) && <span className="gbadge hunt">{/super/i.test(c.series) ? 'STH' : 'TH'}</span>}
-              <span className="gtext"><b>{c.name}</b><span className="small dim">{[c.brand, c.series, c.year].filter(Boolean).join(' · ') || ' '}</span></span>
+              {isHunt(c) && <span className="gbadge hunt">{/super/i.test(seriesOf(c)) ? 'STH' : 'TH'}</span>}
+              <span className="gtext"><b>{c.name}</b><span className="small dim">{[c.brand, seriesOf(c), c.year].filter(Boolean).join(' · ') || ' '}</span></span>
             </button>
           ))}
         </div>
@@ -135,10 +139,14 @@ export default function Cars() {
 export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
   const { me, reload, toast } = useApp();
   const firstBrand = row.brand ?? 'Hot Wheels';
-  const [f, setF] = useState<any>({
+  const [f, setForm] = useState<any>({
     name: row.name ?? '', brand: firstBrand, series: row.series ?? '', year: row.year ?? '', color: row.color ?? '',
     got_how: row.got_how ?? 'bought', gift_from: row.gift_from ?? '', price: row.price ?? '', wanted: !!row.wanted, to_expense: !!row.to_expense,
   });
+  // The form as it is now, kept in step with every change, so Save and the photo search send what is on screen,
+  // and a spelling fix that lands while typing is not undone.
+  const latest = useRef(f);
+  const setF = (fn: (x: any) => any) => { latest.current = fn(latest.current); setForm(latest.current); };
   const [ownBrand, setOwnBrand] = useState(!BRANDS.includes(firstBrand));
   const [ownSeries, setOwnSeries] = useState(!!row.series && !HW_SERIES.includes(row.series));
   const [photo, setPhoto] = useState<string | null>(row.photo_url ?? null);
@@ -150,14 +158,46 @@ export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
   const [saved, setSaved] = useState<string | null>(row.photo_url ?? null);
   const turn = useRef(0);
   const [busy, setBusy] = useState(false);
-  const set = (k: string, v: any) => setF({ ...f, [k]: v });
+  const [note, setNote] = useState('');
+  // One check per name typed; a saved car is not checked again unless its name changes.
+  const fixes = useRef(new Map<string, Promise<Fix | null>>(row.id ? [[`${firstBrand}|${(row.name ?? '').trim()}`, Promise.resolve(null)]] : []));
+  const set = (k: string, v: any) => setF((x: any) => ({ ...x, [k]: v }));
   const hotWheels = !ownBrand && f.brand === 'Hot Wheels';
+  const isHW = (x: any) => !ownBrand && x.brand === 'Hot Wheels';
+  const merge = (x: any, r: Fix | null) => (r ? { ...x, name: r.name, series: x.series || (isHW(x) && r.series) || '' } : x);
+
+  // The name's spelling is fixed, and a Hot Wheels car with no series gets the line it is most likely sold in.
+  // The fix goes into the form once, when it arrives; changed back after that, it stays as the user set it.
+  function fixName(): Promise<unknown> {
+    const cur = latest.current;
+    const name = cur.name.trim();
+    if (!name) return Promise.resolve(null);
+    const k = `${cur.brand}|${name}`;
+    let p = fixes.current.get(k);
+    if (!p) {
+      p = api<Fix>('diecast-fix', 'POST', { name, brand: cur.brand.trim(), series: cur.series || null }).catch(() => null);
+      fixes.current.set(k, p);
+      p.then((r) => {
+        if (!r) return;
+        fixes.current.set(`${cur.brand}|${r.name}`, Promise.resolve(r));
+        const said = [
+          r.name !== name && `Spelling fixed: ${r.name}.`,
+          !cur.series && isHW(cur) && r.series && `Series set to ${r.series}. Change it if yours is different.`,
+        ].filter(Boolean);
+        if (!said.length) return;
+        setF((x: any) => (x.name.trim() === name && x.brand === cur.brand ? merge(x, r) : x));
+        setNote(said.join(' '));
+      });
+    }
+    return p;
+  }
+  const missing = [hotWheels && !f.series.trim() && 'series', !f.year && 'year', !f.color.trim() && 'color'].filter(Boolean) as string[];
   const canExpense = me.user.sections.includes('expenses') && !f.wanted && f.got_how === 'bought';
 
   function pickBrand(v: string) {
     setOwnBrand(v === 'own');
     setOwnSeries(false);
-    setF({ ...f, brand: v === 'own' ? '' : v, series: '' });
+    setF((x: any) => ({ ...x, brand: v === 'own' ? '' : v, series: '' }));
   }
   function pickSeries(v: string) {
     setOwnSeries(v === 'own');
@@ -175,14 +215,16 @@ export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
       setPhoto(`data:image/jpeg;base64,${data}`);
     } catch (e: any) { toast(e.message); }
   }
-  // Real photos from the brand's fan wiki, found by the model name; nothing is made up.
+  // Real photos found online from the details given; nothing is made up.
   async function findOnline() {
     setLooking(true);
     setChosen(null);
     try {
-      const r = await api<Found>(`photo-search?${searchQuery({ ...f, brand: f.brand.trim() })}`);
+      await fixName();
+      const cur = latest.current;
+      const r = await api<Found>(`photo-search?${searchQuery({ ...cur, brand: cur.brand.trim() })}`);
       setFound(r);
-      if (!r.photos.length) toast(r.site ? `No photos of this model on the ${r.site}. Upload your own.` : 'No photo site for this brand yet. Upload your own.');
+      if (!r.photos.length) toast('No photos of this model found online. Upload your own.');
     } catch (e: any) { toast(e.message); } finally { setLooking(false); }
   }
   async function useFound() {
@@ -191,7 +233,7 @@ export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
     const t = ++turn.current;
     setLooking(true);
     try {
-      const data = await online(p.url);
+      const data = await online(p);
       if (t !== turn.current) return;
       setPending(data);
       setSource(p.page);
@@ -201,10 +243,12 @@ export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
   }
   async function save() {
     setBusy(true);
-    const price = !f.wanted && f.got_how === 'bought' && f.price !== '' ? Number(f.price) : null;
+    await fixName();
+    const cur = latest.current;
+    const price = !cur.wanted && cur.got_how === 'bought' && cur.price !== '' ? Number(cur.price) : null;
     const body = {
-      ...f, brand: f.brand.trim() || null, series: f.series.trim() || null, year: f.year ? Number(f.year) : null, price,
-      to_expense: canExpense && price != null && price > 0 && f.to_expense,
+      ...cur, brand: cur.brand.trim() || null, series: isHW(cur) ? cur.series.trim() || null : null, year: cur.year ? Number(cur.year) : null, price,
+      to_expense: canExpense && price != null && price > 0 && cur.to_expense,
     };
     try {
       const r = await api(row.id ? `cars/${row.id}` : 'cars', row.id ? 'PATCH' : 'POST', body);
@@ -227,7 +271,7 @@ export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
   return (
     <Sheet onClose={onClose}>
       <h2>{row.id ? (f.wanted ? 'Wishlist model' : 'Edit diecast') : f.wanted ? 'Add to wishlist' : 'Add diecast'}</h2>
-      {f.wanted && row.id && <button style={{ background: 'var(--teal)' }} onClick={() => setF({ ...f, wanted: false, got_how: 'bought', to_expense: true })}>I got it! Move to collection</button>}
+      {f.wanted && row.id && <button style={{ background: 'var(--teal)' }} onClick={() => setF((x: any) => ({ ...x, wanted: false, got_how: 'bought', to_expense: true }))}>I got it! Move to collection</button>}
       {photo && <img className="photo" src={photo} alt={f.name} />}
       {row.photo_auto && photo === row.photo_url && (
         <div className="small" style={{ color: 'var(--orange)' }}>This photo was found online from the details you gave. Not your car? Find another or upload your own.</div>
@@ -240,13 +284,16 @@ export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
         <button className="chip" style={{ flex: 1 }} disabled={!f.name.trim() || looking} onClick={findOnline}>{looking && !found ? 'Finding…' : 'Find photo online'}</button>
         {photo && <button className="chip" onClick={removePhoto}>Remove</button>}
       </div>
+      {!photo && !found && f.name.trim() && missing.length > 0 && (
+        <div className="small dim">Tip: add the {missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}` : missing[0]} below to find your exact car. It's optional.</div>
+      )}
       {found && found.photos.length > 0 && (
         <div className="card" style={{ background: 'var(--card2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="small dim">Real photos from the {found.site}. Tap the one that matches yours.</div>
+          <div className="small dim">Photos found online. Tap the one that matches yours.</div>
           <div className="pickgrid">
             {found.photos.map((p, i) => (
               <button key={p.url} className={'ppick' + (chosen === i ? ' on' : '')} onClick={() => setChosen(i)}>
-                <img src={p.url} alt="" loading="lazy" referrerPolicy="no-referrer" />
+                <img src={p.thumb ?? p.url} alt="" loading="lazy" referrerPolicy="no-referrer" />
                 <span className="small">{p.label}</span>
               </button>
             ))}
@@ -261,12 +308,13 @@ export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
       <label>Brand<select value={ownBrand ? 'own' : f.brand} onChange={(e) => pickBrand(e.target.value)}>
         {BRANDS.map((b) => <option key={b} value={b}>{b}</option>)}<option value="own">Other brand…</option></select></label>
       {ownBrand && <label>Brand name<input value={f.brand} placeholder="e.g. Greenlight" onChange={(e) => set('brand', e.target.value)} /></label>}
-      <label>Model name<input value={f.name} placeholder="e.g. Nissan Skyline GT-R" onChange={(e) => set('name', e.target.value)} /></label>
+      <label>Model name<input value={f.name} placeholder="e.g. Nissan Skyline GT-R" onChange={(e) => { set('name', e.target.value); setNote(''); }} onBlur={() => fixName()} /></label>
+      {note && <div className="small" style={{ color: 'var(--teal)' }}>{note}</div>}
       {hotWheels ? (
         <label>Series<select value={ownSeries ? 'own' : f.series} onChange={(e) => pickSeries(e.target.value)}>
           <option value="">Not set</option>{HW_SERIES.map((s) => <option key={s} value={s}>{s}</option>)}<option value="own">Other series…</option></select></label>
       ) : null}
-      {(!hotWheels || ownSeries) && <label>{hotWheels ? 'Series name' : 'Series (optional)'}<input value={f.series} placeholder={hotWheels ? 'e.g. Car Culture' : 'e.g. Premium line'} onChange={(e) => set('series', e.target.value)} /></label>}
+      {hotWheels && ownSeries && <label>Series name<input value={f.series} placeholder="e.g. Car Culture" onChange={(e) => set('series', e.target.value)} /></label>}
       <div className="grid2">
         <label>Year<input inputMode="numeric" value={f.year} onChange={(e) => set('year', e.target.value.replace(/\D/g, '').slice(0, 4))} /></label>
         <label>Color<input value={f.color} onChange={(e) => set('color', e.target.value)} /></label>

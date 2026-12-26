@@ -5,7 +5,8 @@ import { Bar, Icon, Ring } from '../ui';
 import AddButton from './Add';
 import { GymAsk } from './Gym';
 import { AskCard, EntryButtons } from './History';
-import { daysUntil, dueText, nextDue } from './Bills';
+import { daysUntil, dueText, nextOf, paidNow } from './Bills';
+import { everyOf } from '../bills';
 
 // The last voice entry closed on Home; a newer entry shows again.
 const CLOSED_LAST = 'astryx_closed_last';
@@ -32,7 +33,7 @@ export default function Home() {
   const [closedLast, setClosedLast] = useState(() => localStorage.getItem(CLOSED_LAST));
   const closeLast = () => { localStorage.setItem(CLOSED_LAST, String(last.id)); setClosedLast(String(last.id)); };
   const owned = data.cars.filter((c) => !c.wanted);
-  const dueSoon = data.recurring.filter((b) => b.active).map((b) => ({ ...b, next: nextDue(Number(b.day), today) }))
+  const dueSoon = data.recurring.filter((b) => b.active && everyOf(b) !== 'day' && !paidNow(b, today)).map((b) => ({ ...b, next: nextOf(b, today) }))
     .filter((b) => daysUntil(b.next, today) <= 2).sort((a, b) => a.next.localeCompare(b.next));
   const showSummary = Number(today.slice(8, 10)) <= 7;
   const asking = data.history.filter((h) => h.status !== 'undone' && (h.pending ?? []).length);

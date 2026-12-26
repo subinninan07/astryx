@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { addMonths, dow, monthName, todayIST } from './api';
 
 export type ToastAction = { label: string; run: () => unknown };
 
@@ -87,6 +88,49 @@ export function Nav({ label, onPrev, onNext, canNext }: { label: string; onPrev:
   );
 }
 
+// A month calendar that opens in place, closed at first. Each date can show a short value under it, like fares on a flight calendar.
+export function MonthCalendar({ month, onMonth, value, selected, onPick, hint, onToggle }: {
+  month: string; onMonth: (m: string) => void; value: (day: string) => { text: string; good?: boolean } | null;
+  selected: string | null; onPick: (day: string) => void; hint?: string; onToggle?: (open: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const toggle = () => { setOpen(!open); onToggle?.(!open); };
+  const today = todayIST();
+  const [y, m] = month.split('-').map(Number);
+  const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const key = (d: number) => `${month}-${String(d).padStart(2, '0')}`;
+  return (
+    <div className="card">
+      <button className="calbar" aria-expanded={open} onClick={toggle}>
+        <span className="row"><Icon name="cal" size={18} />{open ? 'Hide calendar' : 'View in calendar'}</span><span className="dim">{open ? '▴' : '▾'}</span>
+      </button>
+      {open && (
+        <>
+          <div className="between" style={{ marginTop: 10 }}>
+            <button className="ghost" aria-label="Previous month" onClick={() => onMonth(addMonths(month, -1))}><Icon name="back" size={18} /></button>
+            <b className="s13">{monthName(month)}</b>
+            <button className="ghost" aria-label="Next month" disabled={month >= today.slice(0, 7)} onClick={() => onMonth(addMonths(month, 1))}><span style={{ display: 'inline-block', transform: 'scaleX(-1)' }}><Icon name="back" size={18} /></span></button>
+          </div>
+          <div className="cal calv">
+            {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => <span key={i} className="dim">{d}</span>)}
+            {[...Array(dow(key(1)))].map((_, i) => <span key={'b' + i} />)}
+            {[...Array(days)].map((_, i) => {
+              const d = key(i + 1);
+              const v = d > today ? null : value(d);
+              return (
+                <button key={d} className={'cday' + (d === selected ? ' on' : '') + (d === today ? ' today' : '')} disabled={d > today} onClick={() => onPick(d)}>
+                  {i + 1}<small className={v?.good ? 'good' : ''}>{v?.text ?? ''}</small>
+                </button>
+              );
+            })}
+          </div>
+          {hint && <div className="small dim" style={{ marginTop: 8 }}>{hint}</div>}
+        </>
+      )}
+    </div>
+  );
+}
+
 const P: Record<string, string> = {
   home: 'M3 11l9-7 9 7v9H3z',
   money: 'M3 6h18v13H3zM3 10h18',
@@ -103,6 +147,7 @@ const P: Record<string, string> = {
   mic: 'M9 4a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zM5 10a7 7 0 0 0 14 0M12 17v4',
   face: 'M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9v1.5M15 9v1.5M12 9v4h-1M9 16c1.8 1.3 4.2 1.3 6 0',
   x: 'M6 6l12 12M18 6 6 18',
+  cal: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
 };
 
 export function Icon({ name, size = 22 }: { name: keyof typeof P | string; size?: number }) {

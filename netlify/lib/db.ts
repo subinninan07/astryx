@@ -8,10 +8,51 @@ export const sql = neon();
 let ready: Promise<void> | null = null;
 
 // To change a table later, add an ALTER TABLE ... ADD COLUMN IF NOT EXISTS line and raise this number.
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 7;
 const SECTIONS_DEFAULT = `ARRAY['expenses','bills','food','gym','diecast']`;
 // Statements guarded by this run only once, even when a later version runs the whole list again.
 const ONCE_V4 = `NOT EXISTS (SELECT 1 FROM settings WHERE key = 'moved_v4')`;
+const ONCE_V6 = `NOT EXISTS (SELECT 1 FROM settings WHERE key = 'moved_v6')`;
+
+// Spend categories every new user starts with; the AI puts each spend into one of them.
+export const DEFAULT_CATEGORIES: [string, string][] = [
+  ['Food & Dining', '#8F7BFF'],
+  ['Groceries', '#7BD88F'],
+  ['Fuel', '#FFB86B'],
+  ['Transportation', '#6FA8FF'],
+  ['Shopping', '#38D9C0'],
+  ['Clothing & Footwear', '#F78FB3'],
+  ['Rent', '#C9A0FF'],
+  ['Electricity', '#FFE066'],
+  ['Water Bill', '#5CC8FF'],
+  ['Mobile & Internet', '#9AD0EC'],
+  ['Bills', '#E5C850'],
+  ['Subscriptions', '#B39DDB'],
+  ['Entertainment', '#FF8A80'],
+  ['Movies & Events', '#FF6F91'],
+  ['Travel', '#5B8CFF'],
+  ['Hotel & Accommodation', '#A3B8FF'],
+  ['Health & Medical', '#FF7AA8'],
+  ['Gym & Fitness', '#F4A261'],
+  ['Sports', '#66D9A3'],
+  ['Personal Care & Grooming', '#E0A3FF'],
+  ['Vehicle Maintenance', '#A0A9C0'],
+  ['Car & Bike Insurance', '#8FB8DE'],
+  ['Home Maintenance', '#D4A373'],
+  ['Education', '#4DD0E1'],
+  ['Alcohol & Beverages', '#E57373'],
+  ['Gifts & Donations', '#FFC1E3'],
+  ['Family Expenses', '#FFD180'],
+  ['Pet Expenses', '#BCAAA4'],
+  ['Loan & EMI', '#90A4AE'],
+  ['Bank Charges', '#78909C'],
+  ['Investments', '#69F0AE'],
+  ['Charity', '#F8BBD0'],
+  ['Electronics', '#7FD3FF'],
+  ['Diecast', '#FF9F5A'],
+  ['Other', '#6B7090'],
+];
+const sqlText = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -216,6 +257,38 @@ const SCHEMA = [
   `INSERT INTO settings (key, value) VALUES ('moved_v4', 'true') ON CONFLICT (key) DO NOTHING`,
   // How much of a food was eaten, in grams (ml for drinks)
   `ALTER TABLE foods ADD COLUMN IF NOT EXISTS grams NUMERIC`,
+  // version 6: more spend categories. Food and Health take the new names; the rest are added once, so a deleted one stays deleted.
+  `UPDATE categories c SET name = 'Food & Dining' WHERE c.name = 'Food' AND NOT c.is_custom AND ${ONCE_V6}
+     AND NOT EXISTS (SELECT 1 FROM categories d WHERE d.user_id = c.user_id AND lower(d.name) = 'food & dining')`,
+  `UPDATE categories c SET name = 'Health & Medical' WHERE c.name = 'Health' AND NOT c.is_custom AND ${ONCE_V6}
+     AND NOT EXISTS (SELECT 1 FROM categories d WHERE d.user_id = c.user_id AND lower(d.name) = 'health & medical')`,
+  `INSERT INTO categories (user_id, name, color)
+     SELECT u.id, v.name, v.color FROM users u
+     CROSS JOIN (VALUES ${DEFAULT_CATEGORIES.map(([n, c]) => `(${sqlText(n)}, ${sqlText(c)})`).join(', ')}) AS v(name, color)
+     WHERE ${ONCE_V6} AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.user_id = u.id AND lower(c.name) = lower(v.name))`,
+  `INSERT INTO settings (key, value) VALUES ('moved_v6', 'true') ON CONFLICT (key) DO NOTHING`,
+  // Requests sent to each service, and photo searches, per person per day (shown in Admin).
+  `ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS gemini INT NOT NULL DEFAULT 0`,
+  `ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS groq INT NOT NULL DEFAULT 0`,
+  `ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS whisper INT NOT NULL DEFAULT 0`,
+  `ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS photos INT NOT NULL DEFAULT 0`,
+  `ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS amazon INT NOT NULL DEFAULT 0`,
+  // version 7: bills of any kind and any frequency, auto-pay, marked paid, and a credit card's own bill.
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS kind TEXT`,
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS auto_pay BOOLEAN NOT NULL DEFAULT TRUE`,
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS every TEXT NOT NULL DEFAULT 'month'`,
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS every_n INT NOT NULL DEFAULT 1`,
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS weekday INT`,
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS start_month TEXT`,
+  // The last due date added to expenses, and the due date marked paid (paid_none: a card with no bill that month), as YYYY-MM-DD.
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS last_on TEXT`,
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS paid_for TEXT`,
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS paid_none BOOLEAN NOT NULL DEFAULT FALSE`,
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS card_id INT REFERENCES accounts(id) ON DELETE CASCADE`,
+  `ALTER TABLE recurring ADD COLUMN IF NOT EXISTS bill_day INT`,
+  // The month last added becomes that month's due date.
+  `UPDATE recurring SET last_on = to_char(LEAST((last_month || '-01')::date + (day - 1), ((last_month || '-01')::date + interval '1 month' - interval '1 day')::date), 'YYYY-MM-DD')
+     WHERE last_on IS NULL AND last_month ~ '^[0-9]{4}-[0-9]{2}$'`,
 ];
 
 export const SECTIONS = ['expenses', 'bills', 'food', 'gym', 'diecast'];
@@ -259,16 +332,6 @@ export async function setSetting(key: string, value: unknown) {
             ON CONFLICT (key) DO UPDATE SET value = ${JSON.stringify(value)}`;
 }
 
-export const DEFAULT_CATEGORIES: [string, string][] = [
-  ['Food', '#8F7BFF'],
-  ['Travel', '#5B8CFF'],
-  ['Bills', '#E5C850'],
-  ['Shopping', '#38D9C0'],
-  ['Electronics', '#7FD3FF'],
-  ['Health', '#FF7AA8'],
-  ['Diecast', '#FF9F5A'],
-  ['Other', '#6B7090'],
-];
 
 // The Gemini free quota resets at midnight Pacific time, so usage days follow that clock.
 export function quotaDay(d = new Date()): string {

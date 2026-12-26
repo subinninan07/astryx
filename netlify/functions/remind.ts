@@ -2,6 +2,7 @@ import { sql, ensureSchema, istToday, istTime } from '../lib/db';
 import { pushReady, sendPush } from '../lib/push';
 import { runBills } from '../lib/apply';
 import { GYM_HOLD } from '../lib/util';
+import { addDays, isDue } from '../../src/bills';
 import type { User } from '../lib/auth';
 
 // Runs every 15 minutes and sends each reminder at most once a day.
@@ -9,6 +10,9 @@ export const config = { schedule: '*/15 * * * *' };
 
 const GYM_AFTER_MIN = 60;
 const BILLS_AT = 9 * 60;
+// Auto-debit happens early on the due date, so the first reminder comes the day before, and one more that night if it is not marked paid.
+const DAY_BEFORE_AT = 11 * 60;
+const ON_DAY_AT = 21 * 60;
 const MONEY_AT = 21 * 60;
 const toMin = (t: string) => { const [h, m] = t.split(':').map(Number); return h * 60 + (m || 0); };
 const rupee = (v: unknown) => '₹' + Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
@@ -18,6 +22,27 @@ async function claim(userId: number, kind: string, day: string) {
   return r.length > 0;
 }
 
+// Written to the person by name. Tapping it opens the bill, where it can be marked paid.
+export function billMessage(username: string, b: any, when: 'tomorrow' | 'today') {
+  const name = username ? username[0].toUpperCase() + username.slice(1) : '';
+  const hi = name ? `Hi ${name}, ` : '';
+  const amount = b.amount != null ? rupee(b.amount) : '';
+  const where = b.account ? ` in ${b.account}` : ' in your account';
+  if (b.card_id != null) {
+    return when === 'tomorrow'
+      ? { title: `${hi}your ${b.item} is due tomorrow`, body: `Please pay it by tomorrow${b.auto_pay ? ' (auto-debit is on, so keep the money ready)' : ''}. No spends this month? Tap and choose "No bill this month".` }
+      : { title: `${hi}your ${b.item} is due today`, body: 'Paid already? Tap to mark it paid, or choose "No bill this month".' };
+  }
+  if (when === 'tomorrow') {
+    return b.auto_pay
+      ? { title: `${hi}${b.item} is auto-debited tomorrow`, body: `${amount || 'The amount'} goes early tomorrow morning. Please keep ${amount ? 'it' : 'enough money'} ready${where}.` }
+      : { title: `${hi}${b.item} is due tomorrow`, body: `Please pay${amount ? ' ' + amount : ' it'} by tomorrow. Paid already? Tap to mark it paid, or say "I paid ${b.item}".` };
+  }
+  return b.auto_pay
+    ? { title: `${hi}was ${b.item} debited today?`, body: `${amount ? amount + ' was' : 'It was'} due for auto-debit this morning. Tap to mark it paid, or say "I paid ${b.item}".` }
+    : { title: `${hi}${b.item} is due today`, body: `Please pay${amount ? ' ' + amount : ' it'} today. Paid already? Tap to mark it paid, or say "I paid ${b.item}".` };
+}
+
 export default async () => {
   if (!pushReady()) return new Response('reminders off');
   await ensureSchema();
@@ -25,10 +50,7 @@ export default async () => {
   const now = toMin(istTime());
   const dow = new Date(today + 'T12:00:00Z').getUTCDay();
   await sql`DELETE FROM recent_entries WHERE at < now() - interval '1 day'`;
-  const dayNum = Number(today.slice(8));
-  const [y, mo] = today.split('-').map(Number);
-  const lastDay = new Date(Date.UTC(y, mo, 0)).getUTCDate();
-  const users = await sql`SELECT u.id, u.sections, u.gym_days, u.gym_time,
+  const users = await sql`SELECT u.id, u.username, u.sections, u.gym_days, u.gym_time,
                                  COALESCE(u.gym_arrived_at > now() - ${GYM_HOLD} * interval '1 minute', FALSE) AS at_gym,
                                  (SELECT COUNT(*) FROM accounts a WHERE a.user_id = u.id)::int AS accounts
                           FROM users u WHERE NOT u.paused AND EXISTS (SELECT 1 FROM push_subs p WHERE p.user_id = u.id)`;
@@ -41,19 +63,19 @@ export default async () => {
           await sendPush(u.id, { title: 'Did you go to the gym today?', body: 'Open Astryx to answer, or say "I went to the gym".' });
         }
       }
-      // A bill on the 29th to 31st is due on the last day of a shorter month.
-      if (u.sections.includes('bills') && now >= BILLS_AT) {
-        await runBills(u as User);
-        const bills = await sql`SELECT r.id, r.item, r.amount, EXISTS (SELECT 1 FROM expenses e WHERE e.user_id = r.user_id AND e.source = 'bill'
-                                  AND e.item = r.item AND e.spent_on = ${today}::date) AS added
-                                FROM recurring r
-                                WHERE r.user_id = ${u.id} AND r.active AND r.remind AND (r.day = ${dayNum} OR (r.day > ${dayNum} AND ${dayNum} = ${lastDay}))`;
+      if (u.sections.includes('bills') && now >= BILLS_AT) await runBills(u as User);
+      // Daily ones get no reminder. One marked paid (or a card with no bill this month) gets none for that due date.
+      if (u.sections.includes('bills') && now >= DAY_BEFORE_AT) {
+        const tomorrow = addDays(today, 1);
+        const bills = await sql`SELECT r.*, a.name AS account FROM recurring r LEFT JOIN accounts a ON a.id = r.account_id
+                                WHERE r.user_id = ${u.id} AND r.active AND r.remind AND r.every <> 'day'`;
         for (const b of bills) {
-          if (!(await claim(u.id, `bill:${b.id}`, today))) continue;
-          await sendPush(u.id, {
-            title: `${b.item} is due today${b.amount != null ? ' · ' + rupee(b.amount) : ''}`,
-            body: b.added ? 'Added to your expenses. Open Astryx to see your bills.' : 'Time to pay it. Open Astryx to see your bills.',
-          });
+          const when = isDue(b, tomorrow) ? 'tomorrow' : now >= ON_DAY_AT && isDue(b, today) ? 'today' : null;
+          if (!when) continue;
+          const due = when === 'tomorrow' ? tomorrow : today;
+          if (b.paid_for === due) continue;
+          if (!(await claim(u.id, `bill-${when}:${b.id}`, due))) continue;
+          await sendPush(u.id, { ...billMessage(u.username, b, when), url: `/?bill=${b.id}` });
         }
       }
       if (u.sections.includes('expenses') && now >= MONEY_AT) {

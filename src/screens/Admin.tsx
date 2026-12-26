@@ -10,6 +10,16 @@ type AUser = {
   m_expenses: number; m_foods: number; m_cars: number; m_gym: number;
 };
 
+type Said = { perDay: number; leftToday?: number | null; tokensPerMinute?: number | null; at: string } | null;
+type Svc = { on: boolean; today: number; month: number; said: Said };
+type Services = {
+  gemini: Svc; groq: Svc; whisper: Svc; photos: { today: number; month: number };
+  amazon: { on: boolean; today: number; month: number; account: { perMonth: number | null; used: number | null; left: number | null; plan: string | null; error?: string } | null; last: { ok: boolean; error: string | null; at: string } | null };
+};
+type Day = { user_id: number; day: string; calls: number; photos: number };
+const n0 = (v: number | null | undefined) => (v == null ? '?' : v.toLocaleString('en-IN'));
+const dayName = (d: string) => new Date(`${d}T00:00:00`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+
 function ago(t: string | null) {
   if (!t) return 'never';
   const min = Math.round((Date.now() - new Date(t).getTime()) / 60000);
@@ -36,7 +46,7 @@ const limitOk = (k: keyof Limits, v: string) => (k === 'gymMinutes' ? Number(v) 
 
 export default function Admin() {
   const { go, toast, me } = useApp();
-  const [d, setD] = useState<{ limits: Limits; users: AUser[]; total: number; shortcutLink: string; backup: { on: boolean; today: number } } | null>(null);
+  const [d, setD] = useState<{ limits: Limits; users: AUser[]; total: number; shortcutLink: string; backup: { on: boolean; today: number }; services: Services; days: Day[] } | null>(null);
   const [lim, setLim] = useState<Record<keyof Limits, string> | null>(null);
   const [link, setLink] = useState('');
   const [user, setUser] = useState<AUser | null>(null);
@@ -73,6 +83,8 @@ export default function Admin() {
         </div>
       </div>
 
+      <ServicesCard s={d.services} totalDaily={d.limits.totalDaily} />
+
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <span className="small dim">Limits</span>
         {LABELS.map(([k, label]) => (
@@ -106,7 +118,7 @@ export default function Admin() {
         })}
       </div>
       <button onClick={() => setAdding(true)}>+ Add user</button>
-      {user && <UserSheet u={user} def={d.limits.perUserDaily} self={user.id === me.user.id} onClose={() => { setUser(null); load(); }} />}
+      {user && <UserSheet u={user} def={d.limits.perUserDaily} days={d.days.filter((x) => x.user_id === user.id)} resetsAt={me.resetsAt} self={user.id === me.user.id} onClose={() => { setUser(null); load(); }} />}
       {adding && <AddUser onClose={() => { setAdding(false); load(); }} />}
     </div>
   );
@@ -123,7 +135,7 @@ function SectionPicker({ value, onChange }: { value: string[]; onChange: (v: str
   );
 }
 
-function UserSheet({ u, def, self, onClose }: { u: AUser; def: number; self: boolean; onClose: () => void }) {
+function UserSheet({ u, def, days, resetsAt, self, onClose }: { u: AUser; def: number; days: Day[]; resetsAt: string; self: boolean; onClose: () => void }) {
   const { toast, reload } = useApp();
   const [sections, setSections] = useState<string[]>(u.sections);
   const [custom, setCustom] = useState(u.daily_limit != null);
@@ -158,6 +170,16 @@ function UserSheet({ u, def, self, onClose }: { u: AUser; def: number; self: boo
         {MONTH_COUNTS.some(([s]) => u.sections.includes(s)) && (
           <div className="small dim">This month: {MONTH_COUNTS.filter(([s]) => u.sections.includes(s)).map(([, k, one, many]) => `${u[k]} ${u[k] === 1 ? one : many}`).join(' · ')}</div>
         )}
+      </div>
+      <div className="card" style={{ background: 'var(--card2)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="between"><b className="s13">Last 30 days</b><span className="small dim">limit {u.paused ? 0 : u.daily_limit ?? def} AI calls a day</span></div>
+        {days.length
+          ? days.map((x) => (
+              <div key={x.day} className="between s13"><span className="dim">{dayName(x.day)}</span>
+                <span>{x.calls} AI {x.calls === 1 ? 'call' : 'calls'}{x.photos > 0 && ` · ${x.photos} photo ${x.photos === 1 ? 'search' : 'searches'}`}</span></div>
+            ))
+          : <div className="small dim">Nothing in the last 30 days.</div>}
+        <div className="small dim">Days with no use are left out. A day starts at {resetsAt} IST.</div>
       </div>
       <SectionPicker value={sections} onChange={setSections} />
       {u.locked && (
@@ -207,5 +229,54 @@ function AddUser({ onClose }: { onClose: () => void }) {
       <SectionPicker value={sections} onChange={setSections} />
       <button onClick={save} disabled={!username.trim() || pin.length !== 4 || !sections.length}>Add user</button>
     </Sheet>
+  );
+}
+
+// What each outside service was asked today and this month, the limits the service itself gave, and a button to test it.
+function ServicesCard({ s, totalDaily }: { s: Services; totalDaily: number }) {
+  const { toast } = useApp();
+  const [result, setResult] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [busy, setBusy] = useState('');
+  async function test(which: 'gemini' | 'groq' | 'amazon') {
+    setBusy(which);
+    try {
+      const r = await api(`admin/test/${which}`, 'POST');
+      setResult((x) => ({ ...x, [which]: r.ok ? { ok: true, text: `Working · answered in ${(r.ms / 1000).toFixed(1)} s` } : { ok: false, text: `Not working · ${r.error}` } }));
+    } catch (e: any) { toast(e.message); } finally { setBusy(''); }
+  }
+  const said = (x: Said, who: string, unit: string) =>
+    x ? `${who} says: ${n0(x.perDay)} ${unit} a day${x.leftToday != null ? `, ${n0(x.leftToday)} left` : ''} (${ago(x.at)})` : null;
+  const row = (key: 'gemini' | 'groq' | 'amazon' | null, title: string, use: string, lines: (string | null | false)[], on = true) => (
+    <div key={title} style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '10px 0', borderTop: '1px solid var(--line)' }}>
+      <div className="between"><b className="s13">{title}{!on && <span className="small" style={{ color: 'var(--bad)' }}> · not set up</span>}</b>
+        {key && <button className="chip" disabled={busy !== ''} onClick={() => test(key)}>{busy === key ? 'Testing…' : 'Test'}</button>}</div>
+      <div className="s13">{use}</div>
+      {lines.filter(Boolean).map((l) => <div key={String(l)} className="small dim">{l}</div>)}
+      {key && result[key] && <div className="small" style={{ color: result[key].ok ? 'var(--teal)' : 'var(--bad)' }}>{result[key].text}</div>}
+    </div>
+  );
+  const acc = s.amazon.account;
+  return (
+    <div className="card" style={{ display: 'flex', flexDirection: 'column', paddingBottom: 4 }}>
+      <span className="small dim" style={{ paddingBottom: 6 }}>Services (only you see this)</span>
+      {row('gemini', 'Gemini (reads voice entries)', `${n0(s.gemini.today)} requests today · ${n0(s.gemini.month)} this month`, [
+        said(s.gemini.said, 'Google', 'requests') ?? 'Google tells its free daily limit only when it is reached. See AI Studio → Usage.',
+        `Your own cap: ${n0(totalDaily)} voice entries a day for everyone (Limits below).`,
+      ], s.gemini.on)}
+      {row('groq', 'Groq (second check)', `${n0(s.groq.today)} requests today · ${n0(s.groq.month)} this month`, [
+        said(s.groq.said, 'Groq', 'requests') ?? 'Groq tells its limits with its first answer.',
+        s.groq.said?.tokensPerMinute != null && `and ${n0(s.groq.said.tokensPerMinute)} tokens a minute`,
+      ], s.groq.on)}
+      {row(null, 'Groq Whisper (hears recordings)', `${n0(s.whisper.today)} recordings today · ${n0(s.whisper.month)} this month`, [
+        said(s.whisper.said, 'Groq', 'requests'),
+      ], s.whisper.on)}
+      {row('amazon', 'Amazon India (diecast photos, via SerpApi)', `${n0(s.amazon.today)} searches today · ${n0(s.amazon.month)} this month`, [
+        !s.amazon.on && 'Add SERPAPI_KEY in Netlify to search Amazon India. Until then photos come from the diecast wikis.',
+        acc && !acc.error && `SerpApi says: ${n0(acc.used)} of ${n0(acc.perMonth)} searches used this month, ${n0(acc.left)} left${acc.plan ? ` (${acc.plan})` : ''}.`,
+        !!acc?.error && `SerpApi did not answer: ${acc.error}`,
+        s.amazon.last && !s.amazon.last.ok && `Last search (${ago(s.amazon.last.at)}): Amazon failed, so the wiki was used. ${s.amazon.last.error ?? ''}`,
+      ], s.amazon.on)}
+      {row(null, 'Diecast wikis (free, no limit)', `${n0(s.photos.today)} photo searches today · ${n0(s.photos.month)} this month`, ['Every photo search also asks the wiki.'])}
+    </div>
   );
 }

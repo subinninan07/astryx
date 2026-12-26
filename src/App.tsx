@@ -33,13 +33,17 @@ const TABS: { id: Screen; label: string; icon: string; section?: string }[] = [
   { id: 'cars', label: 'Diecast', icon: 'car', section: 'diecast' },
 ];
 
+const billInUrl = (href: string) => { const n = Number(new URL(href).searchParams.get('bill')); return Number.isInteger(n) && n > 0 ? n : null; };
+
 export default function App() {
   const saved = session.get() ? cache.get() : null;
   const [loggedIn, setLoggedIn] = useState(!!session.get());
   const [me, setMe] = useState<Me | null>(saved?.me ?? null);
   const [data, setData] = useState<Data | null>(saved?.data ?? null);
   const [month, setMonth] = useState(todayIST().slice(0, 7));
-  const [screen, setScreen] = useState<Screen>('home');
+  // A tapped bill reminder opens the app at /?bill=<id>: that bill is shown, to mark it paid.
+  const [openBill, setOpenBill] = useState<number | null>(() => billInUrl(location.href));
+  const [screen, setScreen] = useState<Screen>(openBill ? 'bills' : 'home');
   const [msg, setMsg] = useState<{ text: string; action?: ToastAction } | null>(null);
   const [askAccounts, setAskAccounts] = useState(true);
   const [offline, setOffline] = useState(false);
@@ -69,6 +73,16 @@ export default function App() {
     if (loggedIn) reload().catch(() => {});
   }, [loggedIn, reload]);
 
+  useEffect(() => {
+    if (openBill) history.replaceState(null, '', '/');
+    const f = (e: MessageEvent) => {
+      const id = typeof e.data?.open === 'string' ? billInUrl(new URL(e.data.open, location.origin).href) : null;
+      if (id) { setOpenBill(id); setScreen('bills'); }
+    };
+    navigator.serviceWorker?.addEventListener('message', f);
+    return () => navigator.serviceWorker?.removeEventListener('message', f);
+  }, []);
+
   // Any button that fails without its own message still tells the user.
   useEffect(() => {
     const f = (e: PromiseRejectionEvent) => { e.preventDefault(); toast(e.reason?.message ?? 'Something went wrong. Try again.'); };
@@ -90,6 +104,40 @@ export default function App() {
     };
     document.addEventListener('visibilitychange', f);
     return () => document.removeEventListener('visibilitychange', f);
+  }, [loggedIn, reload]);
+
+  // While the app is open and in use, it checks every 10 seconds whether something was saved from outside it
+  // (a voice entry run over the app, the gym check-in), and reloads when so.
+  const stamp = useRef<string | undefined>(undefined);
+  useEffect(() => { stamp.current = data?.stamp; }, [data]);
+  useEffect(() => {
+    if (!loggedIn) return;
+    const IDLE = 10 * 60_000;
+    let touched = Date.now(), busy = false;
+    const check = async () => {
+      if (busy || document.visibilityState !== 'visible' || Date.now() - touched > IDLE) return;
+      busy = true;
+      try {
+        const r = await api<{ stamp: string }>('stamp');
+        // The stamp is kept only from data that loaded, so a failed reload is tried again at the next check.
+        if (stamp.current !== undefined && r.stamp !== stamp.current) await reload();
+      } catch { /* the next check tries again */ } finally { busy = false; }
+    };
+    const touch = () => {
+      const idle = Date.now() - touched > IDLE;
+      touched = Date.now();
+      if (idle) check();
+    };
+    const id = setInterval(check, 10_000);
+    window.addEventListener('focus', check);
+    window.addEventListener('pointerdown', touch);
+    window.addEventListener('keydown', touch);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener('focus', check);
+      window.removeEventListener('pointerdown', touch);
+      window.removeEventListener('keydown', touch);
+    };
   }, [loggedIn, reload]);
 
   const logout = () => { session.clear(); setLoggedIn(false); setMe(null); setData(null); setScreen('home'); };
@@ -120,7 +168,7 @@ export default function App() {
       {offline && <div className="small" style={{ background: 'var(--warnbg)', color: 'var(--warn)', textAlign: 'center', padding: 'calc(env(safe-area-inset-top) + 4px) 8px 4px' }}>Can't reach Astryx · showing saved data · <u onClick={() => reload().catch(() => {})}>retry</u></div>}
       {screen === 'home' && <Home />}
       {screen === 'money' && <Money />}
-      {screen === 'bills' && <Bills />}
+      {screen === 'bills' && <Bills open={openBill} onOpened={() => setOpenBill(null)} />}
       {screen === 'food' && <Food />}
       {screen === 'gym' && <Gym />}
       {screen === 'cars' && <Cars />}

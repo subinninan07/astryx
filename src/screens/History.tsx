@@ -37,8 +37,8 @@ export function useEntryActions() {
 export function checkedBy(h: any) {
   const m = h.checks?.models;
   if (!m) return null;
-  const ok = ['gemini', 'groq'].filter((k) => m[k] === 'ok').map((k) => (k === 'gemini' ? 'Gemini' : 'Groq'));
-  return ok.length === 2 ? 'Checked by Gemini and Groq' : ok.length === 1 ? `Checked by ${ok[0]} only` : null;
+  const ok = ['gemini', 'groq'].filter((k) => m[k] === 'ok').length;
+  return ok === 2 ? 'Checked by two AIs' : ok === 1 ? 'Checked by one AI only' : null;
 }
 
 // A question the two AIs could not settle. Nothing from it is saved until the user picks.

@@ -7,13 +7,15 @@ export function pushReady() {
   const pub = process.env.VAPID_PUBLIC_KEY, priv = process.env.VAPID_PRIVATE_KEY;
   if (!pub || !priv) return false;
   if (!configured) {
-    setVapidDetails(process.env.VAPID_SUBJECT || process.env.URL || 'https://example.com', pub, priv);
+    const site = process.env.URL?.startsWith('https:') ? process.env.URL : '';
+    setVapidDetails(process.env.VAPID_SUBJECT || site || 'https://example.com', pub, priv);
     configured = true;
   }
   return true;
 }
 
-export async function sendPush(userId: number, msg: { title: string; body: string }) {
+// url: where tapping the notification takes the person in the app.
+export async function sendPush(userId: number, msg: { title: string; body: string; url?: string }) {
   if (!pushReady()) return 0;
   const subs = await sql`SELECT endpoint, sub FROM push_subs WHERE user_id = ${userId}`;
   let sent = 0;
