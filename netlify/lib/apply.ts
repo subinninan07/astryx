@@ -6,6 +6,7 @@ import { describe, type Ask } from './verify';
 import { addDays, carScore, isDay, matchName, withBone, GYM_MAX_STAY } from './util';
 import { normBrand, normSeries } from '../../src/diecast';
 import { dueBetween, payingFor } from '../../src/bills';
+import { sendPush } from './push';
 
 const rupee = (v: number) => '₹' + Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const r1 = (v: unknown) => Math.round(Number(v ?? 0) * 10) / 10;
@@ -22,7 +23,7 @@ export const SECTION_NAMES: Record<string, string> = { expenses: 'Money', bills:
 
 type Made =
   | { t: 'expenses' | 'foods' | 'cars'; id: number }
-  | { t: 'wish'; id: number }
+  | { t: 'wish'; id: number; prev?: Record<string, unknown> }
   | { t: 'paid'; id: number; prev: string | null; none: boolean }
   | { t: 'gym' | 'weight'; day: string; prev: boolean | number | null };
 type Counts = { saved: number; review: number; unsupported: number };
@@ -53,10 +54,10 @@ export async function findCars(userId: number, name: string, wanted = false) {
 const describeCar = (c: any) => [c.brand ? `${c.brand} ${c.name}` : c.name, c.series, c.color, c.year].filter(Boolean).join(' · ');
 
 async function saveHistory(user: User, text: string, source: string, status: string, summary: string, made: Made[], historyId?: number,
-  pending: Pending[] = [], checks: unknown = null) {
+  pending: Pending[] = [], checks: unknown = null, keepTime = false) {
   if (historyId) {
     await sql`UPDATE history SET status = ${status}, summary = ${summary}, created = ${JSON.stringify(made)}, pending = ${JSON.stringify(pending)},
-              checks = ${checks == null ? null : JSON.stringify(checks)}, created_at = now()
+              checks = ${checks == null ? null : JSON.stringify(checks)}, created_at = CASE WHEN ${keepTime} THEN created_at ELSE now() END
               WHERE id = ${historyId} AND user_id = ${user.id}`;
     return historyId;
   }
@@ -81,7 +82,7 @@ function oneAI(m: Reading['models']) {
   const ok = (['gemini', 'groq'] as const).filter((k) => m[k] === 'ok');
   if (ok.length !== 1) return null;
   const other = ok[0] === 'gemini' ? 'groq' : 'gemini';
-  if (m[other] === 'not set up') return null;
+  if (m[other] === 'not set up' || m[other] === 'checking') return null;
   return 'Checked by one AI only, as the other did not answer. Check it in Astryx.';
 }
 
@@ -188,12 +189,13 @@ async function applyAction(env: Env, a: Action): Promise<{ line: string; made: M
     const priceNote = price == null ? '' : ` · ${rupee(price)}${toExpense ? ', added to expenses' : ', not added to expenses'}`;
     const wish = (await findCars(user.id, a.car_name, true)).find((c) => c.score >= 0.75);
     if (wish) {
+      const [prev] = await sql`SELECT got_how, gift_from, price, expense_id, to_expense, color, series, brand, year, photo_wanted FROM cars WHERE id = ${wish.id} AND user_id = ${user.id}`;
       // The wishlist car's own brand decides: a Hot Wheels one keeps its series unless another line is said.
       await sql`UPDATE cars SET wanted = FALSE, got_how = ${gotHow}, gift_from = ${a.gift_from ?? null}, price = ${price}, expense_id = ${expenseId},
                 to_expense = ${toExpense}, color = COALESCE(${a.car_color ?? null}, color), series = CASE WHEN COALESCE(brand, ${brand}) <> 'Hot Wheels' THEN series WHEN ${series}::text IS NULL OR ${series}::text = 'Mainline' THEN COALESCE(series, 'Mainline') ELSE ${series}::text END,
                 brand = COALESCE(brand, ${brand}), year = COALESCE(${year}, year), photo_wanted = (photo_v IS NULL)
                 WHERE id = ${wish.id} AND user_id = ${user.id}`;
-      made.push({ t: 'wish', id: wish.id });
+      made.push({ t: 'wish', id: wish.id, prev });
       return { line: `Diecast added: ${wish.name} (moved from your wishlist)${priceNote}`, made, kind: 'saved' };
     }
     const dupes = await findCars(user.id, a.car_name);
@@ -266,8 +268,10 @@ async function applyAction(env: Env, a: Action): Promise<{ line: string; made: M
 
 // With a voice note, text starts empty and becomes what the AI heard.
 type Result = { status: string; message: string; historyId?: number; canUndo: boolean; heard?: string };
+// Runs work after the reply has gone (Netlify's waitUntil), or right away when there is none.
+export type Later = (job: Promise<unknown>) => void;
 
-export async function handleSentence(user: User, text: string, source: 'voice' | 'typed', historyId?: number, started = Date.now(), note?: VoiceNote): Promise<Result> {
+export async function handleSentence(user: User, text: string, source: 'voice' | 'typed', historyId?: number, started = Date.now(), note?: VoiceNote, later?: Later): Promise<Result> {
   const ctx = await context(user);
   const today = istToday();
   let key: string | null = null;
@@ -293,7 +297,7 @@ export async function handleSentence(user: User, text: string, source: 'voice' |
   };
   let reading: Reading;
   try {
-    reading = await readEntry(user, note ?? text, aiCtx, started, ctx.past);
+    reading = await readEntry(user, note ?? text, aiCtx, started, ctx.past, !!later);
     if (note) text = reading.heard;
   } catch (e: any) {
     if (!(e instanceof HttpError)) console.error(e);
@@ -312,12 +316,30 @@ export async function handleSentence(user: User, text: string, source: 'voice' |
   }
   if (note && !historyId) {
     const same = await sameAsJustNow(user, text);
-    if (same) return { ...same, heard: text };
+    if (same) {
+      // The second AI's call is still counted.
+      if (reading.later) later?.(reading.later);
+      return { ...same, heard: text };
+    }
   }
 
   const env: Env = { user, ctx, today, source, text };
+  const out = await applyReading(env, reading);
+  const id = await saveHistory(user, text, source, out.status, out.message, out.made, historyId, out.pending, out.checks);
+  if (reading.later) {
+    const job = recheck(env, id, reading, out);
+    if (later) later(job); else await job.catch((e) => console.error('second check failed', e));
+  }
+  return { status: out.status, message: out.message, historyId: id, canUndo: out.made.length > 0, heard: note ? text : undefined };
+}
+
+const CHECKING = 'The second AI is checking this entry. Try again in a moment.';
+
+type Applied = { status: string; message: string; made: Made[]; pending: Pending[]; checks: unknown };
+
+// Saves what the AIs settled; what they could not settle is not saved: the user picks in the app.
+async function applyReading(env: Env, reading: Reading, made: Made[] = []): Promise<Applied> {
   const lines: string[] = [];
-  const made: Made[] = [];
   const counts: Counts = { saved: 0, review: 0, unsupported: 0 };
   const { save, asks, info } = reading.verdict;
   for (const c of save) {
@@ -326,23 +348,94 @@ export async function handleSentence(user: User, text: string, source: 'voice' |
     made.push(...r.made);
     counts[r.kind]++;
   }
-  for (const t of info) { counts.unsupported++; lines.push(`Not supported: "${t || text}". Please contact the admin.`); }
-  // What the two AIs could not settle is not saved: the user picks in the app.
+  for (const t of info) { counts.unsupported++; lines.push(`Not supported: "${t || env.text}". Please contact the admin.`); }
   const pending: Pending[] = asks.map((q) => ({ ...q, line: askLine(q) }));
   for (const q of pending) lines.push(q.line);
   if (!save.length && !info.length && !pending.length) { counts.unsupported++; lines.push('Not supported. Please contact the admin.'); }
   const one = oneAI(reading.models);
   if (one) lines.push(one);
-  const status = statusOf(counts, pending.length);
-  const message = lines.join(' · ');
   const checks = {
     models: reading.models,
     judged: reading.judged,
     counts,
     items: save.map((c) => ({ what: describe(c.action), confidence: c.confidence, how: c.how })),
   };
-  const id = await saveHistory(user, text, source, status, message, made, historyId, pending, checks);
-  return { status, message, historyId: id, canUndo: made.length > 0, heard: note ? text : undefined };
+  return { status: statusOf(counts, pending.length), message: lines.join(' · '), made, pending, checks };
+}
+
+// The numbers the person said, per entry: when the second AI changes one of these, they are told.
+const saidKey = (a: Action) => JSON.stringify([a.intent, a.amount ?? null, a.qty ?? 1, a.kg ?? null, a.went !== false, a.date ?? null]);
+const said = (r: Reading) => JSON.stringify(r.verdict.save.map((c) => saidKey(c.action)).sort());
+// Defaults left out, so "qty 1" and no qty are the same answer.
+const tidy = (a: object) => Object.fromEntries(Object.entries(a)
+  .filter(([k, v]) => v != null && v !== '' && !(k === 'qty' && v === 1) && !(k === 'went' && v === true))
+  .sort(([x], [y]) => x.localeCompare(y)));
+const whole = (r: Reading) => JSON.stringify([r.verdict.save.map((c) => JSON.stringify(tidy(c.action))).sort(), r.verdict.asks.length, [...r.verdict.info].sort()]);
+
+// What the entry's rows hold now, to see whether the person changed them while the second AI was reading.
+async function snapshot(user: User, made: Made[]) {
+  const out: unknown[] = [];
+  for (const m of made) {
+    if (m.t === 'expenses') out.push((await sql`SELECT * FROM expenses WHERE id = ${m.id} AND user_id = ${user.id}`)[0] ?? null);
+    else if (m.t === 'foods') out.push((await sql`SELECT * FROM foods WHERE id = ${m.id} AND user_id = ${user.id}`)[0] ?? null);
+    // Photo columns change on their own after a car is added, so they are left out.
+    else if (m.t === 'cars' || m.t === 'wish') out.push((await sql`SELECT name, brand, series, year, color, got_how, gift_from, price, to_expense, wanted, expense_id
+                                                                     FROM cars WHERE id = ${m.id} AND user_id = ${user.id}`)[0] ?? null);
+    else if (m.t === 'paid') out.push((await sql`SELECT paid_for, paid_none FROM recurring WHERE id = ${m.id} AND user_id = ${user.id}`)[0] ?? null);
+    else if (m.t === 'gym') out.push((await sql`SELECT went FROM gym_days WHERE user_id = ${user.id} AND day = ${m.day}`)[0] ?? null);
+    else if (m.t === 'weight') out.push((await sql`SELECT kg FROM weights WHERE user_id = ${user.id} AND day = ${m.day}`)[0] ?? null);
+  }
+  return JSON.stringify(out);
+}
+
+const checkPush = (env: Env, title: string, body: string) =>
+  sendPush(env.user.id, { title, body: `"${env.text}": ${body}`.slice(0, 180), url: '/?open=history' }).catch((e) => console.error('push failed', e));
+
+// The slower AI's answer, after the reply went out. If it agrees, only the check is noted. If not, the checked result
+// replaces the quick one, and the person gets a notification when a number they said changed or a question needs them.
+// Undone, answered or edited in the meantime: the person's own change stays.
+async function recheck(env: Env, id: number, quick: Reading, saved: Applied) {
+  const before = await snapshot(env.user, saved.made);
+  const full = await quick.later!;
+  // Notes the check; false when the entry was undone, answered or changed in the meantime.
+  const note = async (summary: string) => (await sql`UPDATE history SET checks = ${JSON.stringify({ ...(saved.checks as object), models: full.models, judged: full.judged })}, summary = ${summary}
+              WHERE id = ${id} AND user_id = ${env.user.id} AND summary = ${saved.message} AND status = ${saved.status} AND pending = ${JSON.stringify(saved.pending)}::jsonb RETURNING id`).length > 0;
+  if (whole(full) === whole(quick)) {
+    const one = oneAI(full.models);
+    await note(one ? saved.message + ' · ' + one : saved.message);
+    return;
+  }
+  if ((await snapshot(env.user, saved.made)) !== before) {
+    if ((await note(saved.message)) && (full.verdict.asks.length || said(full) !== said(quick))) {
+      const other = [...full.verdict.save.map((c) => describe(c.action)), ...full.verdict.asks.map(askLine)].join(' · ');
+      await checkPush(env, 'Please check an entry', `you changed it, so it was kept. The other AI read: ${other}`);
+    }
+    return;
+  }
+  // Claimed first: Undo and answers wait while it is replaced, and a change by the person since stops it.
+  const claimed = await sql`UPDATE history SET status = 'working', tried_at = now()
+                            WHERE id = ${id} AND user_id = ${env.user.id} AND summary = ${saved.message} AND status = ${saved.status}
+                              AND pending = ${JSON.stringify(saved.pending)}::jsonb RETURNING id`;
+  if (!claimed.length) return;
+  const made: Made[] = [];
+  let out: Applied;
+  try {
+    await undoMade(env.user, saved.made);
+    out = await applyReading(env, full, made);
+  } catch (e) {
+    console.error('second check failed', e);
+    // Nothing half-done is left: what was saved goes, and the entry waits for Retry.
+    await undoMade(env.user, made).catch(() => {});
+    await undoMade(env.user, saved.made).catch(() => {});
+    const msg = 'Something went wrong while checking this entry. Saved in History, tap Retry to try again.';
+    await saveHistory(env.user, env.text, env.source, 'failed', msg, [], id, [], null, true);
+    await checkPush(env, 'An entry was not saved', msg);
+    return;
+  }
+  await saveHistory(env.user, env.text, env.source, out.status, out.message, out.made, id, out.pending, out.checks, true);
+  if (out.pending.length || said(full) !== said(quick)) {
+    await checkPush(env, out.pending.length ? 'Please check an entry' : 'An entry was corrected', out.message);
+  }
 }
 
 // The user's answer to a question the two AIs could not settle. pick = null skips it.
@@ -351,15 +444,19 @@ export async function answerHistory(user: User, id: number, n: number, pick: num
   if (!h) throw new HttpError(404, 'Not found');
   const pending = (h.pending ?? []) as Pending[];
   const q = pending.find((x) => x.n === n);
+  if (h.status === 'working') throw new HttpError(409, CHECKING);
   if (!q || h.status === 'undone') throw new HttpError(409, 'Already answered');
   const opt = pick == null ? null : q.options[pick];
   if (pick != null && !opt) throw new HttpError(400, 'Pick one of the choices');
   // Only this question is taken off, so another one can be answered at the same time, and two taps on this one cannot both save.
   const claimed = await sql`UPDATE history SET pending = (SELECT COALESCE(jsonb_agg(x), '[]'::jsonb) FROM jsonb_array_elements(pending) x WHERE (x->>'n')::int <> ${n})
-                            WHERE id = ${id} AND user_id = ${user.id} AND status <> 'undone'
+                            WHERE id = ${id} AND user_id = ${user.id} AND status NOT IN ('undone', 'working')
                               AND EXISTS (SELECT 1 FROM jsonb_array_elements(pending) x WHERE (x->>'n')::int = ${n})
                             RETURNING id`;
-  if (!claimed.length) throw new HttpError(409, 'Already answered');
+  if (!claimed.length) {
+    const [now] = await sql`SELECT status FROM history WHERE id = ${id} AND user_id = ${user.id}`;
+    throw new HttpError(409, now?.status === 'working' ? CHECKING : 'Already answered');
+  }
   let line = `Skipped: ${q.options.map((o) => o.label).join(' / ')}`;
   let made: Made[] = [];
   let kind: keyof Counts = 'saved', add = 0;
@@ -379,7 +476,7 @@ export async function answerHistory(user: User, id: number, n: number, pick: num
       created = created || ${JSON.stringify(made)}::jsonb,
       checks = COALESCE(checks, '{}'::jsonb) || jsonb_build_object('counts', COALESCE(checks->'counts', '{}'::jsonb)
                  || jsonb_build_object(${kind}::text, COALESCE((checks->'counts'->>${kind}::text)::int, 0) + ${add}::int))
-    WHERE id = ${id} AND user_id = ${user.id} AND status <> 'undone' RETURNING id`;
+    WHERE id = ${id} AND user_id = ${user.id} AND status NOT IN ('undone', 'working') RETURNING id`;
   if (!done.length) {
     // Undone while this answer was saving: what it just made goes too.
     await undoMade(user, made);
@@ -400,10 +497,19 @@ export async function undoHistory(user: User, id: number) {
   const [h] = await sql`SELECT * FROM history WHERE id = ${id} AND user_id = ${user.id}`;
   if (!h) throw new HttpError(404, 'Not found');
   if (h.status === 'undone') throw new HttpError(400, 'Already undone');
+  if (h.status === 'working') throw new HttpError(409, CHECKING);
   const made = (h.created ?? []) as Made[];
   if (!made.length) throw new HttpError(400, 'Nothing to undo');
-  await undoMade(user, made);
-  await sql`UPDATE history SET status = 'undone', summary = ${'Undone: ' + h.summary}, pending = '[]' WHERE id = ${id}`;
+  // Claimed first, so the second AI's check cannot save the entry again at the same time.
+  const claimed = await sql`UPDATE history SET status = 'undone', summary = ${'Undone: ' + h.summary}, pending = '[]'
+                            WHERE id = ${id} AND user_id = ${user.id} AND status = ${h.status} AND summary = ${h.summary} RETURNING id`;
+  if (!claimed.length) throw new HttpError(409, CHECKING);
+  try {
+    await undoMade(user, made);
+  } catch (e) {
+    await sql`UPDATE history SET status = ${h.status}, summary = ${h.summary}, pending = ${JSON.stringify(h.pending ?? [])} WHERE id = ${id} AND user_id = ${user.id}`;
+    throw e;
+  }
   return { message: 'Undone' };
 }
 
@@ -412,7 +518,11 @@ async function undoMade(user: User, made: Made[]) {
     if (m.t === 'cars') await sql`DELETE FROM cars WHERE id = ${m.id} AND user_id = ${user.id}`;
     else if (m.t === 'expenses') await sql`DELETE FROM expenses WHERE id = ${m.id} AND user_id = ${user.id}`;
     else if (m.t === 'foods') await sql`DELETE FROM foods WHERE id = ${m.id} AND user_id = ${user.id}`;
-    else if (m.t === 'wish') await sql`UPDATE cars SET wanted = TRUE, price = NULL, expense_id = NULL, to_expense = FALSE WHERE id = ${m.id} AND user_id = ${user.id}`;
+    else if (m.t === 'wish' && m.prev) {
+      const p = m.prev as any;
+      await sql`UPDATE cars SET wanted = TRUE, got_how = ${p.got_how}, gift_from = ${p.gift_from}, price = ${p.price}, expense_id = ${p.expense_id}, to_expense = ${p.to_expense},
+                color = ${p.color}, series = ${p.series}, brand = ${p.brand}, year = ${p.year}, photo_wanted = ${p.photo_wanted} WHERE id = ${m.id} AND user_id = ${user.id}`;
+    } else if (m.t === 'wish') await sql`UPDATE cars SET wanted = TRUE, price = NULL, expense_id = NULL, to_expense = FALSE WHERE id = ${m.id} AND user_id = ${user.id}`;
     else if (m.t === 'paid') await sql`UPDATE recurring SET paid_for = ${m.prev}, paid_none = ${m.none} WHERE id = ${m.id} AND user_id = ${user.id}`;
     else if (m.t === 'gym') {
       if (m.prev == null) await sql`DELETE FROM gym_days WHERE user_id = ${user.id} AND day = ${m.day}`;
@@ -424,7 +534,7 @@ async function undoMade(user: User, made: Made[]) {
   }
 }
 
-export async function retryHistory(user: User, id: number, started = Date.now()) {
+export async function retryHistory(user: User, id: number, started = Date.now(), later?: Later) {
   const [h] = await sql`UPDATE history SET status = 'working', tried_at = now()
                         WHERE id = ${id} AND user_id = ${user.id}
                           AND (status IN ('failed', 'waiting') OR (status = 'working' AND tried_at < now() - interval '1 minute'))
@@ -435,7 +545,7 @@ export async function retryHistory(user: User, id: number, started = Date.now())
     throw new HttpError(409, x.status === 'working' ? 'Already trying this one' : 'This one is already saved');
   }
   try {
-    return await handleSentence(user, h.text, h.source === 'voice' ? 'voice' : 'typed', id, started);
+    return await handleSentence(user, h.text, h.source === 'voice' ? 'voice' : 'typed', id, started, undefined, later);
   } catch (e) {
     await sql`UPDATE history SET status = 'failed' WHERE id = ${id} AND user_id = ${user.id} AND status = 'working'`;
     throw e;

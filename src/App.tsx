@@ -34,6 +34,8 @@ const TABS: { id: Screen; label: string; icon: string; section?: string }[] = [
 ];
 
 const billInUrl = (href: string) => { const n = Number(new URL(href).searchParams.get('bill')); return Number.isInteger(n) && n > 0 ? n : null; };
+// A notification about a checked entry opens History.
+const historyInUrl = (href: string) => new URL(href).searchParams.get('open') === 'history';
 
 export default function App() {
   const saved = session.get() ? cache.get() : null;
@@ -43,7 +45,7 @@ export default function App() {
   const [month, setMonth] = useState(todayIST().slice(0, 7));
   // A tapped bill reminder opens the app at /?bill=<id>: that bill is shown, to mark it paid.
   const [openBill, setOpenBill] = useState<number | null>(() => billInUrl(location.href));
-  const [screen, setScreen] = useState<Screen>(openBill ? 'bills' : 'home');
+  const [screen, setScreen] = useState<Screen>(openBill ? 'bills' : historyInUrl(location.href) ? 'history' : 'home');
   const [msg, setMsg] = useState<{ text: string; action?: ToastAction } | null>(null);
   const [askAccounts, setAskAccounts] = useState(true);
   const [offline, setOffline] = useState(false);
@@ -73,11 +75,17 @@ export default function App() {
     if (loggedIn) reload().catch(() => {});
   }, [loggedIn, reload]);
 
+  // A tapped notification may be about an entry the second AI just corrected, so the data is loaded again.
+  const reloadNow = useRef(reload);
+  reloadNow.current = reload;
   useEffect(() => {
-    if (openBill) history.replaceState(null, '', '/');
+    if (openBill || historyInUrl(location.href)) history.replaceState(null, '', '/');
     const f = (e: MessageEvent) => {
-      const id = typeof e.data?.open === 'string' ? billInUrl(new URL(e.data.open, location.origin).href) : null;
-      if (id) { setOpenBill(id); setScreen('bills'); }
+      if (typeof e.data?.open !== 'string') return;
+      const href = new URL(e.data.open, location.origin).href;
+      const id = billInUrl(href);
+      if (id) { setOpenBill(id); setScreen('bills'); } else if (historyInUrl(href)) setScreen('history');
+      reloadNow.current().catch(() => {});
     };
     navigator.serviceWorker?.addEventListener('message', f);
     return () => navigator.serviceWorker?.removeEventListener('message', f);

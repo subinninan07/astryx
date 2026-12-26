@@ -432,12 +432,22 @@ async function judgeFoods(cases: Checked[], sentence: string, ev: Evidence, gemi
   return settled;
 }
 
-export type Reading = { heard: string; verdict: Verdict; models: { gemini: string; groq: string }; judged: number };
+// later: when the reply went out after the first AI alone, the full reading with both AIs, for the check in the background.
+export type Reading = { heard: string; verdict: Verdict; models: { gemini: string; groq: string }; judged: number; later?: Promise<Reading> };
+
+// Once one AI has answered, the other gets this long before the first answer is used on its own.
+const SECOND_WAIT_MS = 500;
+
+type Got<T> = { ok: true; value: T } | { ok: false; reason: any };
+const settle = <T,>(p: Promise<T>): Promise<Got<T>> => p.then((value) => ({ ok: true as const, value }), (reason) => ({ ok: false as const, reason }));
+type Answer = { heard: string; actions: Action[] };
 
 // Gemini and Groq read the entry at the same time and on their own; verify() compares them.
 // With a voice note, Gemini hears the recording itself and Groq hears it with Whisper, so a mishearing shows up as a disagreement.
+// When one is slow, the first answer is saved and replied with, and the slow one checks it in the background (Reading.later).
 // started = when the request began, so database work before this call also counts against the time limit.
-export async function readEntry(user: User, input: string | VoiceNote, ctx: Ctx, started = Date.now(), pastCategory?: Record<string, string>): Promise<Reading> {
+// quick: the caller can finish the check after replying, so the first answer may be used alone (Reading.later).
+export async function readEntry(user: User, input: string | VoiceNote, ctx: Ctx, started = Date.now(), pastCategory?: Record<string, string>, quick = false): Promise<Reading> {
   const gemini = process.env.GEMINI_API_KEY;
   const groq = process.env.GROQ_API_KEY;
   if (!gemini && !groq) throw new HttpError(500, 'GEMINI_API_KEY is not set');
@@ -456,50 +466,69 @@ export async function readEntry(user: User, input: string | VoiceNote, ctx: Ctx,
 
   let groqHeard = '';
   const t = newTally();
-  const off = Promise.reject(new Error('off'));
-  off.catch(() => {});
-  const [g, q] = await Promise.allSettled([
-    useGem ? viaGemini(gemini!, input, system, deadline, !useGroq, t) : off,
-    useGroq
-      ? (async () => {
-          const text = note ? (groqHeard = await hearViaGroq(groq!, note, deadline - 1500, t)) : (input as string);
-          return { heard: groqHeard, actions: await viaGroq(groq!, text, system, deadline, t) };
-        })()
-      : off,
-  ]);
-  const gem = g.status === 'fulfilled' ? g.value : null;
-  const grq = q.status === 'fulfilled' ? q.value : null;
-  for (const [name, used, r] of [['gemini', useGem, g], ['groq', useGroq, q]] as const) {
-    if (!used || r.status === 'fulfilled') continue;
-    const e = r.reason;
-    models[name] = failText(e);
-    console.error(`${name} failed:`, e?.status ?? '', e?.message ?? e);
-    const day = name === 'gemini' ? geminiDayLimit(e) : null;
-    if (day) t.limits.gemini = day;
-    await restModel(name, e).catch(() => {});
-  }
-  if (!gem && !grq) {
-    await countUse(user.id, t).catch(() => {});
-    const e = useGem ? (g as PromiseRejectedResult).reason : (q as PromiseRejectedResult).reason;
-    // What Groq heard is kept, so the entry can be retried from History.
-    throw Object.assign(new HttpError(503, failText(e)), { heard: groqHeard });
-  }
+  const off: Promise<Got<Answer>> = Promise.resolve({ ok: false, reason: new Error('off') });
+  const g = useGem ? settle(viaGemini(gemini!, input, system, deadline, !useGroq, t)) : off;
+  const q = useGroq
+    ? settle((async () => {
+        const text = note ? (groqHeard = await hearViaGroq(groq!, note, deadline - 1500, t)) : (input as string);
+        return { heard: groqHeard, actions: await viaGroq(groq!, text, system, deadline, t) };
+      })())
+    : off;
 
-  const texts = note ? [gem?.heard, groqHeard].filter((t): t is string => !!t) : [input as string];
-  const ev: Evidence = { texts, pastCategory };
-  const verdict = verify(gem?.actions ?? null, grq?.actions ?? null, ev);
-  let judged = 0;
-  const cases = verdict.save.filter((c) => c.judge);
-  if (cases.length && Date.now() < started + JUDGE_START_MS) {
-    try {
-      judged = await judgeFoods(cases, texts.join(' / '), ev, gem ? gemini! : null, gem ? null : groq!, started + JUDGE_END_MS, t);
-    } catch (e: any) {
-      console.error('Food check failed:', e?.status ?? '', e?.message ?? e);
+  // Everything after both have answered (or failed): the comparison, the food check, the usage count.
+  const finish = async (g: Got<Answer>, q: Got<Answer>): Promise<Reading> => {
+    const m = { ...models };
+    const gem = g.ok ? g.value : null;
+    const grq = q.ok ? q.value : null;
+    for (const [name, used, r] of [['gemini', useGem, g], ['groq', useGroq, q]] as const) {
+      if (!used || r.ok) continue;
+      const e = r.reason;
+      m[name] = failText(e);
+      console.error(`${name} failed:`, e?.status ?? '', e?.message ?? e);
+      const day = name === 'gemini' ? geminiDayLimit(e) : null;
+      if (day) t.limits.gemini = day;
+      await restModel(name, e).catch(() => {});
+    }
+    if (!gem && !grq) {
+      await countUse(user.id, t).catch(() => {});
+      const e = useGem ? (g as { reason: any }).reason : (q as { reason: any }).reason;
+      // What Groq heard is kept, so the entry can be retried from History.
+      throw Object.assign(new HttpError(503, failText(e)), { heard: groqHeard });
+    }
+    const texts = note ? [gem?.heard, groqHeard].filter((x): x is string => !!x) : [input as string];
+    const ev: Evidence = { texts, pastCategory };
+    const verdict = verify(gem?.actions ?? null, grq?.actions ?? null, ev);
+    let judged = 0;
+    const cases = verdict.save.filter((c) => c.judge);
+    if (cases.length && Date.now() < started + JUDGE_START_MS) {
+      try {
+        judged = await judgeFoods(cases, texts.join(' / '), ev, gem ? gemini! : null, gem ? null : groq!, started + JUDGE_END_MS, t);
+      } catch (e: any) {
+        console.error('Food check failed:', e?.status ?? '', e?.message ?? e);
+      }
+    }
+    for (const c of verdict.save) delete c.judge;
+    await countUse(user.id, t, { single: !!gemini && !!groq && !(gem && grq) });
+    return { heard: note ? gem?.heard || groqHeard : '', verdict, models: m, judged };
+  };
+
+  if (quick && useGem && useGroq) {
+    const first = await Promise.race([g.then((r) => ({ who: 'gemini' as const, r })), q.then((r) => ({ who: 'groq' as const, r }))]);
+    const other = first.who === 'gemini' ? q : g;
+    // An answer with nothing usable in it waits for the other AI.
+    const usable = first.r.ok && first.r.value.actions.some((x) => x.intent !== 'unsupported');
+    if (usable && first.r.ok && !(await Promise.race([other.then(() => true), wait(SECOND_WAIT_MS).then(() => false)]))) {
+      const a = first.r.value;
+      const texts = note ? [a.heard].filter(Boolean) : [input as string];
+      const verdict = verify(first.who === 'gemini' ? a.actions : null, first.who === 'groq' ? a.actions : null, { texts, pastCategory });
+      for (const c of verdict.save) delete c.judge;
+      const later = Promise.all([g, q]).then(([x, y]) => finish(x, y));
+      later.catch(() => {});
+      return { heard: note ? a.heard : '', verdict, models: { ...models, [first.who === 'gemini' ? 'groq' : 'gemini']: 'checking' }, judged: 0, later };
     }
   }
-  for (const c of verdict.save) delete c.judge;
-  await countUse(user.id, t, { single: !!gemini && !!groq && !(gem && grq) });
-  return { heard: note ? gem?.heard || groqHeard : '', verdict, models, judged };
+  const [x, y] = await Promise.all([g, q]);
+  return finish(x, y);
 }
 
 // Admin's test buttons: one tiny request, to see whether the key works. It counts like any other request.

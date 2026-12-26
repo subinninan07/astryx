@@ -170,6 +170,18 @@ export function AccountSelect({ value, onChange }: { value: any; onChange: (v: a
   );
 }
 
+// A card's bill date and pay-by day; picking the bill date fills Pay by with the usual gap.
+export function CardBillDays({ billDay, due, onChange }: { billDay: number | ''; due: number | ''; onChange: (billDay: number | '', due: number | '') => void }) {
+  return (
+    <div className="grid2">
+      <label>Bill made on<select value={billDay} onChange={(e) => { const n = Number(e.target.value) || ''; onChange(n, n ? dueAfterBill(n) : ''); }}>
+        <option value="">Skip</option>{[...Array(31)].map((_, i) => <option key={i + 1} value={i + 1}>{ord(i + 1)}</option>)}</select></label>
+      <label>Pay by<select value={due} disabled={!billDay} onChange={(e) => onChange(billDay, Number(e.target.value) || '')}>
+        <option value="">-</option>{[...Array(31)].map((_, i) => <option key={i + 1} value={i + 1}>{ord(i + 1)}</option>)}</select></label>
+    </div>
+  );
+}
+
 function NewAccount({ onClose, onSaved }: { onClose: () => void; onSaved: (row: any) => void }) {
   const { reload, toast } = useApp();
   const [kind, setKind] = useState<'bank' | 'card'>('bank');
@@ -197,12 +209,7 @@ function NewAccount({ onClose, onSaved }: { onClose: () => void; onSaved: (row: 
       <label>Name<input autoFocus value={name} placeholder={kind === 'bank' ? 'e.g. HDFC Savings' : 'e.g. ICICI Amazon Pay'} onChange={(e) => setName(e.target.value)} /></label>
       {kind === 'card' && (
         <>
-          <div className="grid2">
-            <label>Bill made on<select value={billDay} onChange={(e) => { const n = Number(e.target.value) || ''; setBillDay(n); if (n) setDue(dueAfterBill(n)); }}>
-              <option value="">Skip</option>{[...Array(31)].map((_, i) => <option key={i + 1} value={i + 1}>{ord(i + 1)}</option>)}</select></label>
-            <label>Pay by<select value={due} disabled={!billDay} onChange={(e) => setDue(Number(e.target.value) || '')}>
-              <option value="">-</option>{[...Array(31)].map((_, i) => <option key={i + 1} value={i + 1}>{ord(i + 1)}</option>)}</select></label>
-          </div>
+          <CardBillDays billDay={billDay} due={due} onChange={(b, d) => { setBillDay(b); setDue(d); }} />
           <div className="small dim">Optional. With the bill date, the card's bill shows in Bills with reminders. Pay by is usually about 20 days after; check your statement.</div>
         </>
       )}

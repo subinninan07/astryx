@@ -35,7 +35,7 @@ Netlify's Free plan has 300 credits a month and each production deploy uses 15. 
 
 ## On each iPhone
 
-1. Log in with username + PIN, finish setup. The admin picks which sections (Money, Bills, Food, Gym, Diecast) each person sees. Change the PIN in Settings if the admin gave you one.
+1. Log in with username + PIN, finish setup (with Bills on, a credit card added there is asked for its bill date and pay-by day; Skip is fine). The admin picks which sections (Money, Bills, Food, Gym, Diecast) each person sees. Change the PIN in Settings if the admin gave you one.
 2. Settings → **Turn on Face ID**. After that, "Log in with Face ID" needs no username.
 3. Settings → **Get Shortcut key**, then follow the steps shown there, and set **Back Tap → Double Tap → Astryx**.
 4. Settings → **Turn on reminders** (only when the app was opened from the Home Screen).
@@ -80,6 +80,8 @@ Every voice entry, typed entry, Retry and "Fill with AI" in the food form goes t
 - When they differ on something that matters, nothing is saved. Home and History show **Needs your answer** with the choices, and the Shortcut reply says "Open Astryx to answer". The same happens when an AI says it is not sure.
 - Food is cooked unless you say raw. Nutrients come from food tables (IFCT 2017, then USDA) and are shown as estimates. They must add up (protein and carbs 4 kcal per gram, fat 9). If the two AIs give different numbers, or a number fails a check, a third look picks the better one.
 - The same sentence within 2 minutes is not saved twice.
+- Home shows the last entry with Undo on the next 2 times you open the app (coming back after a minute or more counts as an open). After that, Undo is in History.
+- The reply comes as soon as the first AI answers. The second AI's answer is checked in the background a moment later. If it changes a number you said, the entry is corrected; if it needs your choice, the entry becomes a question. Either way you get a notification that opens History. If you edited or undid the entry first, your change stays. If the second AI fails, History shows "one AI".
 - If one AI is busy, slow or past its daily limit, the other answers alone and the reply says "Checked by one AI only". Groq's free plan allows about 100 requests a day for the text model and about 100 for Whisper (console.groq.com → Settings → Limits). After that, entries are checked by Gemini only until the next day.
 
 ## Bills

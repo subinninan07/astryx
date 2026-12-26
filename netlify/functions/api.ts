@@ -10,7 +10,7 @@ import {
   HttpError, makeSession, userFromRequest, userFromVoiceKey, requireAdmin,
   hashKey, newVoiceKey, photoSig, checkPhotoSig, gymSig, checkGymSig, signLink, linkSigned, USER_COLS, type User,
 } from '../lib/auth';
-import { handleSentence, undoHistory, retryHistory, answerHistory, syncCarExpense, runBills, gymAuto, estimateFood, SECTION_NAMES } from '../lib/apply';
+import { handleSentence, type Later, undoHistory, retryHistory, answerHistory, syncCarExpense, runBills, gymAuto, estimateFood, SECTION_NAMES } from '../lib/apply';
 import { normBrand, normSeries } from '../../src/diecast';
 import { BILL_KINDS, payingFor } from '../../src/bills';
 import { voiceNoteType, testAI, fixCar, pickCategory } from '../lib/ai';
@@ -156,13 +156,15 @@ const photoUrl = (uid: number, c: any) =>
 
 const monthRange = (month: string) => [`${month}-01`, `${addMonths(month, 1)}-01`];
 
-// Changes when something is saved from outside the app: a voice entry, an answer, the gym check-in.
+// Changes when something is saved from outside the app: a voice entry, an answer, a corrected entry, the gym check-in.
 async function stampOf(uid: number) {
   const [s] = await sql`SELECT (SELECT COALESCE(MAX(id), 0) FROM history WHERE user_id = ${uid}) AS h,
                                (SELECT COUNT(*) FROM history WHERE user_id = ${uid} AND status = 'ask') AS q,
                                (SELECT COUNT(*) FROM gym_days WHERE user_id = ${uid} AND went) AS g,
-                               (SELECT gym_arrived_at FROM users WHERE id = ${uid}) AS a`;
-  return `${s.h}.${s.q}.${s.g}.${s.a ? new Date(s.a).getTime() : 0}`;
+                               (SELECT gym_arrived_at FROM users WHERE id = ${uid}) AS a,
+                               (SELECT left(md5(COALESCE(string_agg(status || summary, '|' ORDER BY id), '')), 8)
+                                  FROM (SELECT id, status, summary FROM history WHERE user_id = ${uid} ORDER BY id DESC LIMIT 20) x) AS c`;
+  return `${s.h}.${s.q}.${s.g}.${s.a ? new Date(s.a).getTime() : 0}.${s.c}`;
 }
 
 const gymLink = (origin: string, uid: number, v: number, event: 'arrive' | 'leave') =>
@@ -174,7 +176,7 @@ async function deletePhotos(prefix: string) {
   for (const b of blobs) await store.delete(b.key);
 }
 
-async function route(req: Request): Promise<Response> {
+async function route(req: Request, later?: Later): Promise<Response> {
   const started = Date.now();
   await ensureSchema();
   const url = new URL(req.url);
@@ -221,7 +223,7 @@ async function route(req: Request): Promise<Response> {
       const user = await userFromVoiceKey(req);
       const text = String(body.text ?? '').trim();
       if (!text) return new Response('I did not hear anything. Try again.');
-      const r = await handleSentence(user, text, 'voice', undefined, started);
+      const r = await handleSentence(user, text, 'voice', undefined, started, undefined, later);
       return new Response(r.message);
     } catch (e: any) {
       if (!(e instanceof HttpError)) console.error(e);
@@ -237,7 +239,7 @@ async function route(req: Request): Promise<Response> {
       if (data.length > MAX_VOICE_NOTE) return new Response('The recording is too long. Keep it under a minute.');
       const type = voiceNoteType(data);
       if (!type) return new Response('Astryx cannot play this recording. In the Shortcut, use Record Audio and send it as File.');
-      const r = await handleSentence(user, '', 'voice', undefined, started, { data, ...type });
+      const r = await handleSentence(user, '', 'voice', undefined, started, { data, ...type }, later);
       return new Response(r.heard ? `"${r.heard}"\n${r.message}` : r.message);
     } catch (e: any) {
       if (!(e instanceof HttpError)) console.error(e);
@@ -430,7 +432,7 @@ async function route(req: Request): Promise<Response> {
   if (p0 === 'say' && m === 'POST') {
     const text = String(body.text ?? '').trim().slice(0, 500);
     if (!text) throw new HttpError(400, 'Type something first');
-    return json(await handleSentence(user, text, 'typed', undefined, started));
+    return json(await handleSentence(user, text, 'typed', undefined, started, undefined, later));
   }
   if (p0 === 'food-estimate' && m === 'POST') {
     needs('food');
@@ -441,7 +443,7 @@ async function route(req: Request): Promise<Response> {
     return json(await estimateFood(user, name, qty, started, grams));
   }
   if (p0 === 'history' && p1 && p2 === 'undo' && m === 'POST') return json(await undoHistory(user, Number(p1)));
-  if (p0 === 'history' && p1 && p2 === 'retry' && m === 'POST') return json(await retryHistory(user, Number(p1), started));
+  if (p0 === 'history' && p1 && p2 === 'retry' && m === 'POST') return json(await retryHistory(user, Number(p1), started, later));
   if (p0 === 'history' && p1 && p2 === 'answer' && m === 'POST') {
     const pick = body.pick == null ? null : Number(body.pick);
     if (pick != null && !Number.isInteger(pick)) throw new HttpError(400, 'Pick one of the choices');
@@ -620,7 +622,9 @@ async function route(req: Request): Promise<Response> {
       if (next) checkBill(next);
       if (cols.length) {
         const sets = cols.map((c, i) => `${c} = $${i + 3}`).join(', ');
-        await sql.query(`UPDATE ${table} SET ${sets} WHERE id = $1 AND user_id = $2`, [id, uid, ...vals]);
+        const done = await sql.query(`UPDATE ${table} SET ${sets} WHERE id = $1 AND user_id = $2 RETURNING id`, [id, uid, ...vals]);
+        // A row replaced by the second AI's check is gone: the edit is refused, not lost.
+        if (!done.length) throw new HttpError(404, 'This was changed or removed. Try again after the app refreshes.');
       }
       if (table === 'cars') await syncCarExpense(user, id);
       // A bill switched back on, or given new dates, starts from its next due date, so missed ones are not added all at once.
@@ -762,9 +766,13 @@ async function route(req: Request): Promise<Response> {
   throw new HttpError(404, 'Not found');
 }
 
-export default async (req: Request) => {
+// waitUntil lets the second AI's check finish after the reply has gone. Without it, the reply waits for the check.
+// Work after the reply needs waitUntil; without it, the reply waits for both AIs.
+export default async (req: Request, context?: { waitUntil?: (p: Promise<unknown>) => void }) => {
+  const wait = context?.waitUntil?.bind(context);
+  const later: Later | undefined = wait && ((job) => wait(job.catch((e) => console.error('second check failed', e))));
   try {
-    return await route(req);
+    return await route(req, later);
   } catch (e: any) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status);
     console.error(e);

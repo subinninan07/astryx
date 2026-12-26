@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { addMonths, dayOf, monthName, nowIST, rupee, sum, todayIST } from '../api';
 import { useApp } from '../App';
 import { Bar, Icon, Ring } from '../ui';
@@ -10,6 +10,28 @@ import { everyOf } from '../bills';
 
 // The last voice entry closed on Home; a newer entry shows again.
 const CLOSED_LAST = 'astryx_closed_last';
+
+// The last entry's card shows on the first two opens of the app after it was made; after that, Undo is in History.
+// An open is a launch or a return after a minute or more away, so the reload after an app update is not one.
+const OPENS = 'astryx_opens', LAST_SEEN = 'astryx_last_seen', ACTIVE_AT = 'astryx_active_at', SHOW_OPENS = 2;
+const openNow = () => Number(localStorage.getItem(OPENS) ?? 0);
+const markActive = () => localStorage.setItem(ACTIVE_AT, String(Date.now()));
+const maybeOpen = () => {
+  if (Date.now() - Number(localStorage.getItem(ACTIVE_AT) ?? 0) >= 60_000) {
+    localStorage.setItem(OPENS, String(openNow() + 1));
+    window.dispatchEvent(new Event('astryx-open'));
+  }
+  markActive();
+};
+maybeOpen();
+document.addEventListener('visibilitychange', () => (document.visibilityState === 'hidden' ? markActive() : maybeOpen()));
+window.addEventListener('pagehide', markActive);
+window.addEventListener('pointerdown', markActive);
+function firstOpen(id: number, open: number) {
+  try { const s = JSON.parse(localStorage.getItem(LAST_SEEN) ?? 'null'); if (s?.id === id) return Number(s.first); } catch { /* written again below */ }
+  localStorage.setItem(LAST_SEEN, JSON.stringify({ id, first: open }));
+  return open;
+}
 
 // India time: morning until noon, afternoon until 5 PM, then evening.
 function greeting() {
@@ -29,7 +51,9 @@ export default function Home() {
   const calories = sum(todayFood, 'calories');
   const missing = data.expenses.filter((e) => e.amount == null);
   const last = data.history[0];
-  const lastIsToday = last && new Date(last.created_at).toDateString() === new Date().toDateString();
+  const [open, setOpen] = useState(openNow);
+  useEffect(() => { const f = () => setOpen(openNow()); window.addEventListener('astryx-open', f); return () => window.removeEventListener('astryx-open', f); }, []);
+  const lastRecent = last && open - firstOpen(last.id, open) < SHOW_OPENS;
   const [closedLast, setClosedLast] = useState(() => localStorage.getItem(CLOSED_LAST));
   const closeLast = () => { localStorage.setItem(CLOSED_LAST, String(last.id)); setClosedLast(String(last.id)); };
   const owned = data.cars.filter((c) => !c.wanted);
@@ -77,7 +101,7 @@ export default function Home() {
         </div>
       )}
 
-      {lastIsToday && closedLast !== String(last.id) && (
+      {lastRecent && closedLast !== String(last.id) && (
         <div className="card s13" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div className="row" style={{ alignItems: 'flex-start' }}>
             <span style={{ color: 'var(--teal)' }}><Icon name="mic" size={18} /></span>

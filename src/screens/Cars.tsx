@@ -158,7 +158,8 @@ export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
   const [saved, setSaved] = useState<string | null>(row.photo_url ?? null);
   const turn = useRef(0);
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState('');
+  // The spelling fix, and the series set for a Hot Wheels car with none (dropped once the user picks a series).
+  const [note, setNote] = useState<{ spell?: string; series?: string }>({});
   // One check per name typed; a saved car is not checked again unless its name changes.
   const fixes = useRef(new Map<string, Promise<Fix | null>>(row.id ? [[`${firstBrand}|${(row.name ?? '').trim()}`, Promise.resolve(null)]] : []));
   const set = (k: string, v: any) => setF((x: any) => ({ ...x, [k]: v }));
@@ -180,13 +181,13 @@ export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
       p.then((r) => {
         if (!r) return;
         fixes.current.set(`${cur.brand}|${r.name}`, Promise.resolve(r));
-        const said = [
-          r.name !== name && `Spelling fixed: ${r.name}.`,
-          !cur.series && isHW(cur) && r.series && `Series set to ${r.series}. Change it if yours is different.`,
-        ].filter(Boolean);
-        if (!said.length) return;
+        const now = latest.current;
+        if (now.name.trim() !== name || now.brand !== cur.brand) return;
+        const spell = r.name !== name ? `Spelling fixed: ${r.name}.` : '';
+        const series = !now.series && isHW(now) && r.series ? `Series set to ${r.series}. Change it if yours is different.` : '';
+        if (!spell && !series) return;
         setF((x: any) => (x.name.trim() === name && x.brand === cur.brand ? merge(x, r) : x));
-        setNote(said.join(' '));
+        setNote({ spell, series });
       });
     }
     return p;
@@ -197,10 +198,12 @@ export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
   function pickBrand(v: string) {
     setOwnBrand(v === 'own');
     setOwnSeries(false);
+    setNote((n) => ({ ...n, series: '' }));
     setF((x: any) => ({ ...x, brand: v === 'own' ? '' : v, series: '' }));
   }
   function pickSeries(v: string) {
     setOwnSeries(v === 'own');
+    setNote((n) => ({ ...n, series: '' }));
     set('series', v === 'own' ? '' : v);
   }
   async function pick(file?: File) {
@@ -308,8 +311,8 @@ export function EditCar({ row, onClose }: { row: any; onClose: () => void }) {
       <label>Brand<select value={ownBrand ? 'own' : f.brand} onChange={(e) => pickBrand(e.target.value)}>
         {BRANDS.map((b) => <option key={b} value={b}>{b}</option>)}<option value="own">Other brand…</option></select></label>
       {ownBrand && <label>Brand name<input value={f.brand} placeholder="e.g. Greenlight" onChange={(e) => set('brand', e.target.value)} /></label>}
-      <label>Model name<input value={f.name} placeholder="e.g. Nissan Skyline GT-R" onChange={(e) => { set('name', e.target.value); setNote(''); }} onBlur={() => fixName()} /></label>
-      {note && <div className="small" style={{ color: 'var(--teal)' }}>{note}</div>}
+      <label>Model name<input value={f.name} placeholder="e.g. Nissan Skyline GT-R" onChange={(e) => { set('name', e.target.value); setNote({}); }} onBlur={() => fixName()} /></label>
+      {(note.spell || note.series) && <div className="small" style={{ color: 'var(--teal)' }}>{[note.spell, note.series].filter(Boolean).join(' ')}</div>}
       {hotWheels ? (
         <label>Series<select value={ownSeries ? 'own' : f.series} onChange={(e) => pickSeries(e.target.value)}>
           <option value="">Not set</option>{HW_SERIES.map((s) => <option key={s} value={s}>{s}</option>)}<option value="own">Other series…</option></select></label>

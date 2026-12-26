@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { api, type Data, type Me } from '../api';
+import { cardBill } from '../bills';
+import { CardBillDays } from './Money';
 
 const SECTIONS = [
   { id: 'expenses', name: 'Money', desc: 'Spends, budget, accounts' },
@@ -18,6 +20,8 @@ export default function Setup({ me, data, onDone }: { me: Me; data: Data; onDone
   );
   const [newBank, setNewBank] = useState('');
   const [newCard, setNewCard] = useState('');
+  // Bill date and pay-by day per card name; Skip leaves the card without a bill.
+  const [cardDays, setCardDays] = useState<Record<string, { bill: number | ''; due: number | '' }>>({});
   const [budget, setBudget] = useState(me.user.total_budget ?? '');
   const [goals, setGoals] = useState(me.user.goals);
   const [gymDays, setGymDays] = useState<number[]>(me.user.gym_days);
@@ -27,7 +31,10 @@ export default function Setup({ me, data, onDone }: { me: Me; data: Data; onDone
 
   const wantsAccounts = sections.includes('expenses');
   const wantsGoals = sections.includes('food') || sections.includes('gym');
-  const steps = [1, ...(wantsAccounts ? [2] : []), ...(wantsGoals ? [3] : [])];
+  const cards = accounts.filter((a) => a.kind === 'card');
+  // Card bill dates are asked only when the person added a card and has Bills, where the reminders live.
+  const wantsCardDays = wantsAccounts && sections.includes('bills') && cards.length > 0;
+  const steps = [1, ...(wantsAccounts ? [2] : []), ...(wantsCardDays ? [4] : []), ...(wantsGoals ? [3] : [])];
   const idx = steps.indexOf(step);
   const next = () => (idx < steps.length - 1 ? setStep(steps[idx + 1]) : finish());
 
@@ -38,7 +45,11 @@ export default function Setup({ me, data, onDone }: { me: Me; data: Data; onDone
     try {
       const existing = data.accounts.filter((a) => a.kind !== 'cash');
       for (const a of existing) if (!accounts.some((x) => x.kind === a.kind && x.name === a.name)) await api(`accounts/${a.id}`, 'DELETE');
-      for (const a of accounts) if (!existing.some((x) => x.kind === a.kind && x.name === a.name)) await api('accounts', 'POST', a);
+      for (const a of accounts) {
+        const row = existing.find((x) => x.kind === a.kind && x.name === a.name) ?? await api<any>('accounts', 'POST', a);
+        const d = a.kind === 'card' && wantsCardDays ? cardDays[a.name] : undefined;
+        if (d?.bill && !data.recurring.some((r) => r.card_id === row.id)) await api('recurring', 'POST', { ...cardBill(row, d.bill), day: d.due || cardBill(row, d.bill).day });
+      }
       await api('me', 'PATCH', { goals, gym_days: gymDays, gym_time: gymTime, total_budget: budget === '' ? null : Number(budget), setup_done: true });
       await onDone();
     } catch (e: any) { setErr(e.message); setBusy(false); }
@@ -85,6 +96,20 @@ export default function Setup({ me, data, onDone }: { me: Me; data: Data; onDone
           ))}
           <label>Total monthly budget (optional)<input inputMode="numeric" value={budget} onChange={(e) => setBudget(e.target.value.replace(/\D/g, ''))} placeholder="e.g. 25000" /></label>
           <div className="small dim">Cash is added for you. You can change all this later in Settings.</div>
+        </>
+      )}
+
+      {step === 4 && (
+        <>
+          <h1>Card bill dates</h1>
+          <div className="dim s13">When is each card's bill made, and when do you have to pay? Astryx reminds you the day before and on the day. Not sure? Leave it as Skip; you can add it later in Bills.</div>
+          {cards.map((c) => (
+            <div className="card" key={c.name} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <b>{c.name}</b>
+              <CardBillDays billDay={cardDays[c.name]?.bill ?? ''} due={cardDays[c.name]?.due ?? ''} onChange={(bill, due) => setCardDays((x) => ({ ...x, [c.name]: { bill, due } }))} />
+            </div>
+          ))}
+          <div className="small dim">Pay by is usually about 20 days after the bill date. Check your card statement.</div>
         </>
       )}
 
