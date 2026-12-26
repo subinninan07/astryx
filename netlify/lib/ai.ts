@@ -310,7 +310,9 @@ async function geminiJSON(key: string, contents: any, system: string, schema: an
         responseMimeType: 'application/json',
         responseSchema: schema,
         temperature: 0,
-        httpOptions: { timeout: Math.max(1000, until - Date.now()), retryOptions: { attempts: 1 } },
+        // We stop waiting on our side: a time limit sent to Google is refused when under 10 s.
+        abortSignal: AbortSignal.timeout(Math.max(1000, until - Date.now())),
+        httpOptions: { retryOptions: { attempts: 1 } },
       },
     }));
   let res;
